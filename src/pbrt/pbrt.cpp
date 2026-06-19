@@ -92,6 +92,11 @@ void InitPBRT(const PBRTOptions &opt) {
 
     if (Options->useGPU) {
 #ifdef PBRT_BUILD_GPU_RENDERER
+        if (Options->gpuBackend == GPUBackend::SYCL) {
+            Warning("SYCL GPU backend is phase-1 scaffolding; wavefront intersection "
+                    "kernels are not ported yet.");
+        }
+
         GPUInit();
 
         CopyOptionsToGPU();

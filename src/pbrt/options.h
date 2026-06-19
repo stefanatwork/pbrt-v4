@@ -18,6 +18,9 @@ namespace pbrt {
 enum class RenderingCoordinateSystem { Camera, CameraWorld, World };
 std::string ToString(const RenderingCoordinateSystem &);
 
+enum class GPUBackend { OptiX, SYCL };
+std::string ToString(const GPUBackend &);
+
 // BasicPBRTOptions Definition
 struct BasicPBRTOptions {
     int seed = 0;
@@ -27,6 +30,7 @@ struct BasicPBRTOptions {
     bool disableImageTextures = false;
     bool forceDiffuse = false;
     bool useGPU = false;
+    GPUBackend gpuBackend = GPUBackend::OptiX;
     bool wavefront = false;
     bool interactive = false;
     bool fullscreen = false;

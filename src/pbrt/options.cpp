@@ -32,11 +32,20 @@ std::string ToString(const RenderingCoordinateSystem &r) {
     }
 }
 
+std::string ToString(const GPUBackend &b) {
+    if (b == GPUBackend::OptiX)
+        return "GPUBackend::OptiX";
+    else {
+        CHECK(b == GPUBackend::SYCL);
+        return "GPUBackend::SYCL";
+    }
+}
+
 std::string PBRTOptions::ToString() const {
     return StringPrintf(
         "[ PBRTOptions seed: %s quiet: %s disablePixelJitter: %s "
         "disableWavelengthJitter: %s disableTextureFiltering: %s disableImageTextures: %s "
-        "forceDiffuse: %s useGPU: %s wavefront: %s interactive: %s fullscreen %s "
+        "forceDiffuse: %s useGPU: %s gpuBackend: %s wavefront: %s interactive: %s fullscreen %s "
         "renderingSpace: %s nThreads: %s logLevel: %s logFile: %s logUtilization: %s "
         "writePartialImages: %s recordPixelStatistics: %s "
         "printStatistics: %s pixelSamples: %s gpuDevice: %s quickRender: %s upgrade: %s "
@@ -44,7 +53,8 @@ std::string PBRTOptions::ToString() const {
         "displayServer: %s cropWindow: %s pixelBounds: %s pixelMaterial: %s "
         "displacementEdgeScale: %f ]",
         seed, quiet, disablePixelJitter, disableWavelengthJitter, disableTextureFiltering,
-        disableImageTextures, forceDiffuse, useGPU, wavefront, interactive, fullscreen,
+        disableImageTextures, forceDiffuse, useGPU, gpuBackend, wavefront, interactive,
+        fullscreen,
         renderingSpace, nThreads, logLevel, logFile, logUtilization, writePartialImages,
         recordPixelStatistics, printStatistics, pixelSamples, gpuDevice, quickRender, upgrade,
         imageFile, mseReferenceImage, mseReferenceOutput, debugStart, displayServer, cropWindow,

@@ -218,6 +218,11 @@ the GPU, the `--spp` command-line flag can be helpful to easily crank up
 the number of samples per pixel. Also, it's extra fun to use *tev* to watch
 rendering progress.
 
+The GPU backend can be selected with `--gpu-backend`. Available values are:
+* `optix` (default): current production GPU path.
+* `sycl`: experimental phase-1 scaffold for wavefront SYCL support. It is
+  wired into backend selection but intersection kernels are not yet ported.
+
 The imgtool program that is built as part of pbrt provides support for the
 OptiX denoiser in the GPU build.  The denoiser is capable of operating on
 RGB-only images, but gives better results with "deep" images that include

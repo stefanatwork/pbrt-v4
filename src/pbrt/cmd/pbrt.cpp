@@ -52,6 +52,7 @@ Rendering options:
 #ifdef PBRT_BUILD_GPU_RENDERER
             R"(
   --gpu                         Use the GPU for rendering. (Default: disabled)
+  --gpu-backend <optix|sycl>    Select GPU backend. (Default: optix; sycl is phase-1 scaffold)
   --gpu-device <index>          Use specified GPU for rendering.)"
 #endif
             R"(
@@ -101,6 +102,17 @@ Reformatting options:
     exit(msg.empty() ? 0 : 1);
 }
 
+#ifdef PBRT_BUILD_GPU_RENDERER
+static GPUBackend ParseGPUBackend(const std::string &name) {
+    if (name == "optix")
+        return GPUBackend::OptiX;
+    if (name == "sycl")
+        return GPUBackend::SYCL;
+    ErrorExit("%s: unknown GPU backend; expected \"optix\" or \"sycl\".", name);
+    return GPUBackend::OptiX;
+}
+#endif
+
 // main program
 int main(int argc, char *argv[]) {
     // Convert command-line arguments to vector of strings
@@ -111,6 +123,7 @@ int main(int argc, char *argv[]) {
     std::vector<std::string> filenames;
     std::string logLevel = "error";
     std::string renderCoordSys = "cameraworld";
+    std::string gpuBackend = "optix";
     bool format = false, toPly = false;
 
     // Process command-line arguments
@@ -159,6 +172,7 @@ int main(int argc, char *argv[]) {
         } else if (
 #ifdef PBRT_BUILD_GPU_RENDERER
             ParseArg(&iter, args.end(), "gpu", &options.useGPU, onError) ||
+            ParseArg(&iter, args.end(), "gpu-backend", &gpuBackend, onError) ||
             ParseArg(&iter, args.end(), "gpu-device", &options.gpuDevice, onError) ||
 #endif
             ParseArg(&iter, args.end(), "debugstart", &options.debugStart, onError) ||
@@ -235,6 +249,10 @@ int main(int argc, char *argv[]) {
         options.renderingSpace = RenderingCoordinateSystem::World;
     else
         ErrorExit("%s: unknown rendering coordinate system.", renderCoordSys);
+
+#ifdef PBRT_BUILD_GPU_RENDERER
+    options.gpuBackend = ParseGPUBackend(gpuBackend);
+#endif
 
     if (!options.mseReferenceImage.empty() && options.mseReferenceOutput.empty())
         ErrorExit("Must provide MSE reference output filename via "

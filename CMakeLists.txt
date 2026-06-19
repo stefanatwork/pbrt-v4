@@ -19,6 +19,7 @@ list (INSERT CMAKE_MODULE_PATH 0 "${PBRT_SOURCE_CODE}/cmake")
 option (PBRT_FLOAT_AS_DOUBLE "Use 64-bit floats" OFF)
 option (PBRT_BUILD_NATIVE_EXECUTABLE "Build executable optimized for CPU architecture of system pbrt was built on" ON)
 option (PBRT_DBG_LOGGING "Enable (very verbose!) debug logging" OFF)
+option (PBRT_BUILD_SYCL_BACKEND "Enable experimental SYCL wavefront backend scaffold" OFF)
 option (PBRT_NVTX "Insert NVTX annotations for NVIDIA Profiling and Debugging Tools" OFF)
 option (PBRT_NVML "Use NVML for GPU performance measurement" OFF)
 option (PBRT_USE_PREGENERATED_RGB_TO_SPECTRUM_TABLES "Use pregenerated rgbspectrum_*.cpp files rather than running rgb2spec_opt to generate them at build time" OFF)
@@ -97,6 +98,9 @@ if (PBRT_FLOAT_AS_DOUBLE)
 endif ()
 if (PBRT_DBG_LOGGING)
   list (APPEND PBRT_DEFINITIONS "PBRT_DBG_LOGGING")
+endif ()
+if (PBRT_BUILD_SYCL_BACKEND)
+  list (APPEND PBRT_DEFINITIONS "PBRT_BUILD_SYCL_BACKEND")
 endif ()
 
 #######################################
@@ -741,6 +745,7 @@ if (PBRT_CUDA_ENABLED)
     src/pbrt/gpu/optix/aggregate.cpp
     src/pbrt/gpu/optix/denoiser.cpp
     src/pbrt/gpu/optix/scaler.cpp
+    src/pbrt/gpu/sycl/aggregate.cpp
     src/pbrt/gpu/memory.cpp
     src/pbrt/gpu/util.cpp
   )
@@ -749,6 +754,7 @@ if (PBRT_CUDA_ENABLED)
     src/pbrt/gpu/cudagl.h
     src/pbrt/gpu/optix/denoiser.h
     src/pbrt/gpu/optix/scaler.h
+    src/pbrt/gpu/sycl/aggregate.h
     src/pbrt/gpu/memory.h
     src/pbrt/gpu/optix/optix.h
     src/pbrt/gpu/util.h

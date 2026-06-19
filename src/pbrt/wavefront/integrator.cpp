@@ -10,6 +10,7 @@
 #include <pbrt/filters.h>
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/optix/aggregate.h>
+#include <pbrt/gpu/sycl/aggregate.h>
 #include <pbrt/gpu/memory.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
 #include <pbrt/lights.h>
@@ -156,11 +157,18 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
 
     if (Options->useGPU) {
 #ifdef PBRT_BUILD_GPU_RENDERER
-        CUDATrackedMemoryResource *mr =
-            dynamic_cast<CUDATrackedMemoryResource *>(memoryResource);
-        CHECK(mr);
-        aggregate = new OptiXAggregate(scene, mr, textures, shapeIndexToAreaLights, media,
-                                       namedMaterials, materials);
+        if (Options->gpuBackend == GPUBackend::OptiX) {
+            CUDATrackedMemoryResource *mr =
+                dynamic_cast<CUDATrackedMemoryResource *>(memoryResource);
+            CHECK(mr);
+            aggregate = new OptiXAggregate(scene, mr, textures, shapeIndexToAreaLights, media,
+                                           namedMaterials, materials);
+        } else if (Options->gpuBackend == GPUBackend::SYCL) {
+            aggregate = new SyclAggregate(scene, textures, shapeIndexToAreaLights, media,
+                                          namedMaterials, materials);
+        } else {
+            LOG_FATAL("Unknown GPU backend");
+        }
 #else
         LOG_FATAL("Options->useGPU was set without PBRT_BUILD_GPU_RENDERER enabled");
 #endif
