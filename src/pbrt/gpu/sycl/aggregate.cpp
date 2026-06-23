@@ -61,9 +61,9 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
 
-            int *rayState = pbrt_sycl::malloc_shared<int>(nRays, queue);
+            int *needsCPUHit = pbrt_sycl::malloc_shared<int>(nRays, queue);
             Float *candidateTMax = pbrt_sycl::malloc_shared<Float>(nRays, queue);
-            if (!rayState || !candidateTMax)
+            if (!needsCPUHit || !candidateTMax)
                 LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
 
             SYCLParallelFor("SYCL IntersectClosest Traversal", nRays, [=](int index) {
@@ -92,22 +92,21 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 rtcTraversableIntersect1(traversable, &rayhit, &args);
 
                 if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID) {
-                    rayState[index] = 0;
+                    EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+                    needsCPUHit[index] = 0;
                     candidateTMax[index] = Infinity;
                 } else {
-                    rayState[index] = 1;
+                    needsCPUHit[index] = 1;
                     candidateTMax[index] =
                         Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f;
                 }
             });
 
             ParallelFor(0, nRays, [=](int index) {
-                const RayWorkItem r = (*rayQueue)[index];
-                if (rayState[index] == 0) {
-                    EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+                if (!needsCPUHit[index])
                     return;
-                }
 
+                const RayWorkItem r = (*rayQueue)[index];
                 pstd::optional<ShapeIntersection> si =
                     aggregate.Intersect(r.ray, candidateTMax[index]);
                 if (!si)
@@ -119,7 +118,7 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                         universalEvalMaterialQueue);
             });
 
-            pbrt_sycl::free(rayState, queue);
+            pbrt_sycl::free(needsCPUHit, queue);
             pbrt_sycl::free(candidateTMax, queue);
             return;
         }
