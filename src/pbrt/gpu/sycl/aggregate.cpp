@@ -279,6 +279,89 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
 void SyclAggregate::IntersectOneRandom(
     int maxRays, SubsurfaceScatterQueue *subsurfaceScatterQueue) const {
     Primitive aggregate = this->aggregate;
+#if defined(PBRT_SYCL_KERNELS_ENABLED) && PBRT_HAVE_SYCL_HEADERS
+    if (aggregate && aggregate.Is<EmbreeAggregate>()) {
+        const EmbreeAggregate *embree = aggregate.Cast<EmbreeAggregate>();
+        if (embree->HasSYCLGPUTraversal()) {
+            int nRays = subsurfaceScatterQueue->Size();
+            auto &queue = GetSYCLQueue();
+            RTCTraversable traversable = embree->GetSYCLTraversable();
+            RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+
+            int *needsCPUTrace = pbrt_sycl::malloc_shared<int>(nRays, queue);
+            if (!needsCPUTrace)
+                LOG_FATAL("Unable to allocate SYCL shared buffer for subsurface traversal.");
+
+            SYCLParallelFor("SYCL IntersectOneRandom prepass", nRays, [=](int index) {
+                const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
+                Interaction base(w.p0, 0.f /* FIXME time */, Medium());
+                Ray r = base.SpawnRayTo(w.p1);
+                if (r.d == Vector3f(0, 0, 0)) {
+                    subsurfaceScatterQueue->reservoirPDF[index] = 0;
+                    needsCPUTrace[index] = 0;
+                    return;
+                }
+
+                RTCRay rtcRay;
+                rtcRay.org_x = r.o.x;
+                rtcRay.org_y = r.o.y;
+                rtcRay.org_z = r.o.z;
+                rtcRay.dir_x = r.d.x;
+                rtcRay.dir_y = r.d.y;
+                rtcRay.dir_z = r.d.z;
+                rtcRay.tnear = ShadowEpsilon;
+                rtcRay.tfar = 1.f;
+                rtcRay.mask = 0xFFFFFFFF;
+                rtcRay.flags = 0;
+                rtcRay.time = r.time;
+                rtcRay.id = 0;
+
+                RTCOccludedArguments args;
+                rtcInitOccludedArguments(&args);
+                args.feature_mask = featureMask;
+                rtcTraversableOccluded1(traversable, &rtcRay, &args);
+
+                bool anyHit = rtcRay.tfar < 0;
+                if (!anyHit) {
+                    subsurfaceScatterQueue->reservoirPDF[index] = 0;
+                    needsCPUTrace[index] = 0;
+                } else
+                    needsCPUTrace[index] = 1;
+            });
+
+            ParallelFor(0, nRays, [=](int index) {
+                if (!needsCPUTrace[index])
+                    return;
+
+                const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
+                uint64_t seed = Hash(w.p0, w.p1);
+
+                WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
+                Interaction base(w.p0, 0.f /* FIXME time */, Medium());
+                while (true) {
+                    Ray r = base.SpawnRayTo(w.p1);
+                    if (r.d == Vector3f(0, 0, 0))
+                        break;
+                    pstd::optional<ShapeIntersection> si = aggregate.Intersect(r, 1);
+                    if (!si)
+                        break;
+                    base = si->intr;
+                    if (si->intr.material == w.material)
+                        wrs.Add(SubsurfaceInteraction(si->intr), 1.f);
+                }
+
+                if (wrs.HasSample()) {
+                    subsurfaceScatterQueue->reservoirPDF[index] = wrs.SampleProbability();
+                    subsurfaceScatterQueue->ssi[index] = wrs.GetSample();
+                } else
+                    subsurfaceScatterQueue->reservoirPDF[index] = 0;
+            });
+
+            pbrt_sycl::free(needsCPUTrace, queue);
+            return;
+        }
+    }
+#endif
     ParallelFor(0, subsurfaceScatterQueue->Size(), [=](int index) {
         const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
         uint64_t seed = Hash(w.p0, w.p1);
