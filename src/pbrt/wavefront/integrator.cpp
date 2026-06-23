@@ -547,13 +547,12 @@ Float WavefrontPathIntegrator::Render() {
 void WavefrontPathIntegrator::HandleEscapedRays() {
     if (!escapedRayQueue)
         return;
+    auto *escapedRayQueuePtr = escapedRayQueue;
     auto *infiniteLightsPtr = infiniteLights;
-    LightSampler lightSamplerLocal = lightSampler;
+    const LightSampler *lightSamplerPtr = &lightSampler;
     auto *psState = &pixelSampleState;
-    // SYCL device-copyability currently rejects this closure due LightSampler captures.
-    // Keep this stage on CPU for now while intersection-heavy kernels run on SYCL.
-    pbrt::ParallelFor(0, escapedRayQueue->Size(), [&](int index) {
-        const EscapedRayWorkItem w = (*escapedRayQueue)[index];
+    auto kernel = [=](int index) {
+        const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
         // Compute weighted radiance for escaped ray
         SampledSpectrum L(0.f);
         for (const auto &light : *infiniteLightsPtr) {
@@ -564,7 +563,7 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                         L += w.beta * Le / denom;
                 } else {
                     LightSampleContext ctx = w.prevIntrCtx;
-                    Float lightChoicePDF = lightSamplerLocal.PMF(ctx, light);
+                    Float lightChoicePDF = lightSamplerPtr->PMF(ctx, light);
                     SampledSpectrum r_l =
                         w.r_l * lightChoicePDF * light.PDF_Li(ctx, w.rayd, true);
                     Float denom = (w.r_u + r_l).Average();
@@ -577,16 +576,20 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
             L += psState->L[w.pixelIndex];
             psState->L[w.pixelIndex] = L;
         }
-    });
+    };
+
+    if (Options->useGPU)
+        SYCLParallelFor("Handle escaped rays", escapedRayQueuePtr->Size(), kernel);
+    else
+        pbrt::ParallelFor(0, escapedRayQueuePtr->Size(), kernel);
 }
 
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
-    LightSampler lightSamplerLocal = lightSampler;
+    auto *hitAreaLightQueuePtr = hitAreaLightQueue;
+    const LightSampler *lightSamplerPtr = &lightSampler;
     auto *psState = &pixelSampleState;
-    // SYCL device-copyability currently rejects this closure due LightSampler captures.
-    // Keep this stage on CPU for now while intersection-heavy kernels run on SYCL.
-    pbrt::ParallelFor(0, hitAreaLightQueue->Size(), [&](int index) {
-        const HitAreaLightWorkItem w = (*hitAreaLightQueue)[index];
+    auto kernel = [=](int index) {
+        const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
         SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
         if (!Le)
             return;
@@ -599,7 +602,7 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         } else {
             Vector3f wi = -w.wo;
             LightSampleContext ctx = w.prevIntrCtx;
-            Float lightChoicePDF = lightSamplerLocal.PMF(ctx, w.areaLight);
+            Float lightChoicePDF = lightSamplerPtr->PMF(ctx, w.areaLight);
             Float lightPDF = lightChoicePDF * w.areaLight.PDF_Li(ctx, wi, true);
 
             SampledSpectrum r_u = w.r_u;
@@ -611,7 +614,13 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
 
         L += psState->L[w.pixelIndex];
         psState->L[w.pixelIndex] = L;
-    });
+    };
+
+    if (Options->useGPU)
+        SYCLParallelFor("Handle emitters hit by indirect rays", hitAreaLightQueuePtr->Size(),
+                        kernel);
+    else
+        pbrt::ParallelFor(0, hitAreaLightQueuePtr->Size(), kernel);
 }
 
 void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
