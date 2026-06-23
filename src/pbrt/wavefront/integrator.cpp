@@ -498,9 +498,11 @@ Float WavefrontPathIntegrator::Render() {
                             });
                         queue.wait_and_throw();
                     } catch (const std::exception &e) {
-                        LOG_ERROR("SYCL reset-pixels kernel dispatch failed (%s). Falling "
-                                  "back to CPU execution.",
-                                  e.what());
+                        std::string errorMessage = StringPrintf(
+                            "SYCL reset-pixels kernel dispatch failed (%s). Falling back to "
+                            "CPU execution.",
+                            e.what());
+                        LOG_ERROR(errorMessage.c_str());
                         ParallelFor(
                             "Reset pixels", resolution.x * resolution.y,
                             PBRT_CPU_GPU_LAMBDA(int i) {
@@ -578,10 +580,9 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
         }
     };
 
-    if (Options->useGPU)
-        SYCLParallelFor("Handle escaped rays", escapedRayQueuePtr->Size(), kernel);
-    else
-        pbrt::ParallelFor(0, escapedRayQueuePtr->Size(), kernel);
+    // SYCL dispatch for escaped-light accumulation currently depends on unresolved
+    // transitive light/shape device symbols for many scene configurations.
+    pbrt::ParallelFor(0, escapedRayQueuePtr->Size(), kernel);
 }
 
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
@@ -616,11 +617,9 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         psState->L[w.pixelIndex] = L;
     };
 
-    if (Options->useGPU)
-        SYCLParallelFor("Handle emitters hit by indirect rays", hitAreaLightQueuePtr->Size(),
-                        kernel);
-    else
-        pbrt::ParallelFor(0, hitAreaLightQueuePtr->Size(), kernel);
+    // Keep this stage on CPU for SYCL backend until full light/shape device
+    // symbol export is in place for area-light PDF/Le paths.
+    pbrt::ParallelFor(0, hitAreaLightQueuePtr->Size(), kernel);
 }
 
 void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
@@ -836,9 +835,11 @@ void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,
                                });
             queue.wait_and_throw();
         } catch (const std::exception &e) {
-            LOG_ERROR("SYCL framebuffer-update kernel dispatch failed (%s). Falling back "
-                      "to CPU execution.",
-                      e.what());
+            std::string errorMessage = StringPrintf(
+                "SYCL framebuffer-update kernel dispatch failed (%s). Falling back to CPU "
+                "execution.",
+                e.what());
+            LOG_ERROR(errorMessage.c_str());
             pbrt::ParallelFor(0, resolution.x * resolution.y, [=](int index) {
                 Point2i p(index % resolution.x, index / resolution.x);
                 rgb[index] =

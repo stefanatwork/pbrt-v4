@@ -70,9 +70,10 @@ inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
         queue.wait_and_throw();
     } catch (const std::exception &e) {
         disableSYCLDispatch.store(true, std::memory_order_relaxed);
-        LOG_ERROR("SYCL kernel dispatch failed for \"%s\" (%s). Falling back to CPU "
-                  "execution.",
-                  description ? description : "unnamed kernel", e.what());
+        std::string errorMessage = StringPrintf(
+            "SYCL kernel dispatch failed for \"%s\" (%s). Falling back to CPU execution.",
+            description ? description : "unnamed kernel", e.what());
+        LOG_ERROR(errorMessage.c_str());
         ParallelFor(0, nItems, std::forward<F>(func));
     }
 #else
