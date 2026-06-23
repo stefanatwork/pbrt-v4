@@ -10,9 +10,11 @@
 #include <pbrt/filters.h>
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/optix/aggregate.h>
-#include <pbrt/gpu/sycl/aggregate.h>
 #include <pbrt/gpu/memory.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/aggregate.h>
+#endif
 #include <pbrt/lights.h>
 #include <pbrt/lightsamplers.h>
 #include <pbrt/util/color.h>
@@ -156,22 +158,26 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
     sampler = scene.GetSampler();
 
     if (Options->useGPU) {
-#ifdef PBRT_BUILD_GPU_RENDERER
         if (Options->gpuBackend == GPUBackend::OptiX) {
+#ifdef PBRT_BUILD_GPU_RENDERER
             CUDATrackedMemoryResource *mr =
                 dynamic_cast<CUDATrackedMemoryResource *>(memoryResource);
             CHECK(mr);
             aggregate = new OptiXAggregate(scene, mr, textures, shapeIndexToAreaLights, media,
                                            namedMaterials, materials);
+#else
+            LOG_FATAL("OptiX backend requested but this build does not include CUDA/OptiX.");
+#endif
         } else if (Options->gpuBackend == GPUBackend::SYCL) {
+#ifdef PBRT_BUILD_SYCL_BACKEND
             aggregate = new SyclAggregate(scene, textures, shapeIndexToAreaLights, media,
                                           namedMaterials, materials);
+#else
+            LOG_FATAL("SYCL backend requested but this build does not include SYCL support.");
+#endif
         } else {
             LOG_FATAL("Unknown GPU backend");
         }
-#else
-        LOG_FATAL("Options->useGPU was set without PBRT_BUILD_GPU_RENDERER enabled");
-#endif
     } else
         aggregate = new CPUAggregate(scene, textures, shapeIndexToAreaLights, media,
                                      namedMaterials, materials);
@@ -224,7 +230,7 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
 
 #ifdef PBRT_BUILD_GPU_RENDERER
     size_t startSize = 0;
-    if (Options->useGPU) {
+    if (UsingOptiXGPUBackend()) {
         CUDATrackedMemoryResource *mr =
             dynamic_cast<CUDATrackedMemoryResource *>(memoryResource);
         CHECK(mr);
@@ -284,7 +290,7 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
     stats = alloc.new_object<Stats>(maxDepth, alloc);
 
 #ifdef PBRT_BUILD_GPU_RENDERER
-    if (Options->useGPU) {
+    if (UsingOptiXGPUBackend()) {
         CUDATrackedMemoryResource *mr =
             dynamic_cast<CUDATrackedMemoryResource *>(memoryResource);
         CHECK(mr);
@@ -296,6 +302,17 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
 
 // WavefrontPathIntegrator Method Definitions
 Float WavefrontPathIntegrator::Render() {
+    auto *statsPtr = stats;
+    auto *mediumSampleQueuePtr = mediumSampleQueue;
+    auto *mediumScatterQueuePtr = mediumScatterQueue;
+    auto *escapedRayQueuePtr = escapedRayQueue;
+    auto *hitAreaLightQueuePtr = hitAreaLightQueue;
+    auto *basicEvalMaterialQueuePtr = basicEvalMaterialQueue;
+    auto *universalEvalMaterialQueuePtr = universalEvalMaterialQueue;
+    auto *bssrdfEvalQueuePtr = bssrdfEvalQueue;
+    auto *subsurfaceScatterQueuePtr = subsurfaceScatterQueue;
+    int samplesPerPixelLocal = samplesPerPixel;
+
     Bounds2i pixelBounds = film.PixelBounds();
     Vector2i resolution = pixelBounds.Diagonal();
 
@@ -316,7 +333,7 @@ Float WavefrontPathIntegrator::Render() {
     Timer timer;
     // Prefetch allocations to GPU memory
 #ifdef PBRT_BUILD_GPU_RENDERER
-    if (Options->useGPU)
+    if (UsingOptiXGPUBackend())
         PrefetchGPUAllocations();
 #endif  // PBRT_BUILD_GPU_RENDERER
 
@@ -340,7 +357,7 @@ Float WavefrontPathIntegrator::Render() {
     }
 
     ProgressReporter progress(lastSampleIndex - firstSampleIndex, "Rendering",
-                              Options->quiet || Options->interactive, Options->useGPU);
+                              Options->quiet || Options->interactive, UsingOptiXGPUBackend());
     for (int sampleIndex = firstSampleIndex; sampleIndex < lastSampleIndex || gui;
          ++sampleIndex) {
         // Attempt to work around issue #145.
@@ -365,7 +382,7 @@ Float WavefrontPathIntegrator::Render() {
                 Do(
                    "Reset ray queue", PBRT_CPU_GPU_LAMBDA() {
                        PBRT_DBG("Starting scanlines at y0 = %d, sample %d / %d\n", y0,
-                                sampleIndex, samplesPerPixel);
+                                sampleIndex, samplesPerPixelLocal);
                        cameraRayQueue->Reset();
                    });
 
@@ -376,7 +393,7 @@ Float WavefrontPathIntegrator::Render() {
                 GenerateCameraRays(y0, cameraMotion, sampleIndex);
                 Do(
                    "Update camera ray stats",
-                   PBRT_CPU_GPU_LAMBDA() { stats->cameraRays += cameraRayQueue->Size(); });
+                   PBRT_CPU_GPU_LAMBDA() { statsPtr->cameraRays += cameraRayQueue->Size(); });
 
                 // Trace rays and estimate radiance up to maximum ray depth
                 for (int wavefrontDepth = 0; true; ++wavefrontDepth) {
@@ -386,22 +403,22 @@ Float WavefrontPathIntegrator::Render() {
                        "Reset queues before tracing rays", PBRT_CPU_GPU_LAMBDA() {
                            nextQueue->Reset();
                            // Reset queues before tracing next batch of rays
-                           if (mediumSampleQueue)
-                               mediumSampleQueue->Reset();
-                           if (mediumScatterQueue)
-                               mediumScatterQueue->Reset();
+                           if (mediumSampleQueuePtr)
+                               mediumSampleQueuePtr->Reset();
+                           if (mediumScatterQueuePtr)
+                               mediumScatterQueuePtr->Reset();
 
-                           if (escapedRayQueue)
-                               escapedRayQueue->Reset();
-                           hitAreaLightQueue->Reset();
+                           if (escapedRayQueuePtr)
+                               escapedRayQueuePtr->Reset();
+                           hitAreaLightQueuePtr->Reset();
 
-                           basicEvalMaterialQueue->Reset();
-                           universalEvalMaterialQueue->Reset();
+                           basicEvalMaterialQueuePtr->Reset();
+                           universalEvalMaterialQueuePtr->Reset();
 
-                           if (bssrdfEvalQueue)
-                               bssrdfEvalQueue->Reset();
-                           if (subsurfaceScatterQueue)
-                               subsurfaceScatterQueue->Reset();
+                           if (bssrdfEvalQueuePtr)
+                               bssrdfEvalQueuePtr->Reset();
+                           if (subsurfaceScatterQueuePtr)
+                               subsurfaceScatterQueuePtr->Reset();
                        });
 
                     // Follow active ray paths and accumulate radiance estimates
@@ -418,7 +435,7 @@ Float WavefrontPathIntegrator::Render() {
                         RayQueue *statsQueue = CurrentRayQueue(wavefrontDepth);
                         Do(
                            "Update indirect ray stats", PBRT_CPU_GPU_LAMBDA() {
-                               stats->indirectRays[wavefrontDepth] += statsQueue->Size();
+                              statsPtr->indirectRays[wavefrontDepth] += statsQueue->Size();
                            });
                     }
 
@@ -443,7 +460,7 @@ Float WavefrontPathIntegrator::Render() {
             }
 
             // Copy updated film pixels to buffer for the display server.
-            if (Options->useGPU && !Options->displayServer.empty())
+            if (UsingOptiXGPUBackend() && !Options->displayServer.empty())
                 UpdateDisplayRGBFromFilm(pixelBounds);
 
             progress.Update();
@@ -470,12 +487,40 @@ Float WavefrontPathIntegrator::Render() {
                 break;
             else if (state == DisplayState::RESET) {
                 sampleIndex = firstSampleIndex - 1;
-                ParallelFor(
-                    "Reset pixels", resolution.x * resolution.y,
-                    PBRT_CPU_GPU_LAMBDA(int i) {
-                        int x = i % resolution.x, y = i / resolution.x;
-                        film.ResetPixel(pixelBounds.pMin + Vector2i(x, y));
-                    });
+                Film *filmPtr = &film;
+#if PBRT_HAVE_SYCL_HEADERS
+                if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+                    if (!SYCLIsInitialized())
+                        SYCLInit();
+                    auto &queue = GetSYCLQueue();
+                    try {
+                        queue.parallel_for(
+                            pbrt_sycl::range<1>(resolution.x * resolution.y),
+                            [=](pbrt_sycl::id<1> id) {
+                                int i = int(id[0]);
+                                int x = i % resolution.x, y = i / resolution.x;
+                                filmPtr->ResetPixel(pixelBounds.pMin + Vector2i(x, y));
+                            });
+                        queue.wait_and_throw();
+                    } catch (const std::exception &e) {
+                        LOG_ERROR("SYCL reset-pixels kernel dispatch failed (%s). Falling "
+                                  "back to CPU execution.",
+                                  e.what());
+                        ParallelFor(
+                            "Reset pixels", resolution.x * resolution.y,
+                            PBRT_CPU_GPU_LAMBDA(int i) {
+                                int x = i % resolution.x, y = i / resolution.x;
+                                filmPtr->ResetPixel(pixelBounds.pMin + Vector2i(x, y));
+                            });
+                    }
+                } else
+#endif
+                    ParallelFor(
+                        "Reset pixels", resolution.x * resolution.y,
+                        PBRT_CPU_GPU_LAMBDA(int i) {
+                            int x = i % resolution.x, y = i / resolution.x;
+                            filmPtr->ResetPixel(pixelBounds.pMin + Vector2i(x, y));
+                        });
             }
         }
 
@@ -489,8 +534,12 @@ Float WavefrontPathIntegrator::Render() {
     progress.Done();
 
 #ifdef PBRT_BUILD_GPU_RENDERER
-    if (Options->useGPU)
-        GPUWait();
+    if (Options->useGPU) {
+        if (UsingOptiXGPUBackend())
+            GPUWait();
+        else if (Options->gpuBackend == GPUBackend::SYCL)
+            SYCLWait();
+    }
 #endif  // PBRT_BUILD_GPU_RENDERER
     Float seconds = timer.ElapsedSeconds();
 
@@ -503,12 +552,15 @@ Float WavefrontPathIntegrator::Render() {
 void WavefrontPathIntegrator::HandleEscapedRays() {
     if (!escapedRayQueue)
         return;
+    auto *infiniteLightsPtr = infiniteLights;
+    LightSampler lightSamplerLocal = lightSampler;
+    auto *psState = &pixelSampleState;
     ForAllQueued(
         "Handle escaped rays", escapedRayQueue, maxQueueSize,
         PBRT_CPU_GPU_LAMBDA(const EscapedRayWorkItem w) {
             // Compute weighted radiance for escaped ray
             SampledSpectrum L(0.f);
-            for (const auto &light : *infiniteLights) {
+            for (const auto &light : *infiniteLightsPtr) {
                 if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
                     // Compute path radiance contribution from infinite light
                     PBRT_DBG("L %f %f %f %f beta %f %f %f %f Le %f %f %f %f\n", L[0], L[1],
@@ -521,14 +573,18 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                              w.r_l[0], w.r_l[1], w.r_l[2], w.r_l[3]);
 
                     if (w.depth == 0 || w.specularBounce) {
-                        L += w.beta * Le / w.r_u.Average();
+                        Float denom = w.r_u.Average();
+                        if ((denom > 0) && IsFinite(denom))
+                            L += w.beta * Le / denom;
                     } else {
                         // Compute MIS-weighted radiance contribution from infinite light
                         LightSampleContext ctx = w.prevIntrCtx;
-                        Float lightChoicePDF = lightSampler.PMF(ctx, light);
+                        Float lightChoicePDF = lightSamplerLocal.PMF(ctx, light);
                         SampledSpectrum r_l =
                             w.r_l * lightChoicePDF * light.PDF_Li(ctx, w.rayd, true);
-                        L += w.beta * Le / (w.r_u + r_l).Average();
+                        Float denom = (w.r_u + r_l).Average();
+                        if ((denom > 0) && IsFinite(denom))
+                            L += w.beta * Le / denom;
                     }
                 }
             }
@@ -538,13 +594,15 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                 PBRT_DBG("Added L %f %f %f %f for escaped ray pixel index %d\n", L[0],
                          L[1], L[2], L[3], w.pixelIndex);
 
-                L += pixelSampleState.L[w.pixelIndex];
-                pixelSampleState.L[w.pixelIndex] = L;
+                L += psState->L[w.pixelIndex];
+                psState->L[w.pixelIndex] = L;
             }
         });
 }
 
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
+    LightSampler lightSamplerLocal = lightSampler;
+    auto *psState = &pixelSampleState;
     ForAllQueued(
         "Handle emitters hit by indirect rays", hitAreaLightQueue, maxQueueSize,
         PBRT_CPU_GPU_LAMBDA(const HitAreaLightWorkItem w) {
@@ -558,25 +616,29 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
             // Compute area light's weighted radiance contribution to the path
             SampledSpectrum L(0.f);
             if (w.depth == 0 || w.specularBounce) {
-                L = w.beta * Le / w.r_u.Average();
+                Float denom = w.r_u.Average();
+                if ((denom > 0) && IsFinite(denom))
+                    L = w.beta * Le / denom;
             } else {
                 // Compute MIS-weighted radiance contribution from area light
                 Vector3f wi = -w.wo;
                 LightSampleContext ctx = w.prevIntrCtx;
-                Float lightChoicePDF = lightSampler.PMF(ctx, w.areaLight);
+                Float lightChoicePDF = lightSamplerLocal.PMF(ctx, w.areaLight);
                 Float lightPDF = lightChoicePDF * w.areaLight.PDF_Li(ctx, wi, true);
 
                 SampledSpectrum r_u = w.r_u;
                 SampledSpectrum r_l = w.r_l * lightPDF;
-                L = w.beta * Le / (r_u + r_l).Average();
+                Float denom = (r_u + r_l).Average();
+                if ((denom > 0) && IsFinite(denom))
+                    L = w.beta * Le / denom;
             }
 
             PBRT_DBG("Added L %f %f %f %f for pixel index %d\n", L[0], L[1], L[2], L[3],
                      w.pixelIndex);
 
             // Update _L_ in _PixelSampleState_ for area light's radiance
-            L += pixelSampleState.L[w.pixelIndex];
-            pixelSampleState.L[w.pixelIndex] = L;
+            L += psState->L[w.pixelIndex];
+            psState->L[w.pixelIndex] = L;
         });
 }
 
@@ -586,10 +648,12 @@ void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
     else
         aggregate->IntersectShadow(maxQueueSize, shadowRayQueue, &pixelSampleState);
     // Reset shadow ray queue
+    auto *statsPtr = stats;
+    auto *shadowRayQueuePtr = shadowRayQueue;
     Do(
         "Reset shadowRayQueue", PBRT_CPU_GPU_LAMBDA() {
-            stats->shadowRays[wavefrontDepth] += shadowRayQueue->Size();
-            shadowRayQueue->Reset();
+            statsPtr->shadowRays[wavefrontDepth] += shadowRayQueuePtr->Size();
+            shadowRayQueuePtr->Reset();
         });
 }
 
@@ -663,7 +727,7 @@ void WavefrontPathIntegrator::StartDisplayThread() {
     Vector2i resolution = pixelBounds.Diagonal();
 
 #ifdef PBRT_BUILD_GPU_RENDERER
-    if (Options->useGPU) {
+    if (UsingOptiXGPUBackend()) {
         // Allocate staging memory on the GPU to store the current WIP
         // image.
         CUDA_CHECK(cudaMalloc(&displayRGB, resolution.x * resolution.y * sizeof(RGB)));
@@ -741,7 +805,7 @@ void WavefrontPathIntegrator::StartDisplayThread() {
 void WavefrontPathIntegrator::UpdateDisplayRGBFromFilm(Bounds2i pixelBounds) {
 #ifdef PBRT_BUILD_GPU_RENDERER
     Vector2i resolution = pixelBounds.Diagonal();
-    GPUParallelFor(
+    BackendGPUParallelFor(
         "Update Display RGB Buffer", resolution.x * resolution.y,
         PBRT_CPU_GPU_LAMBDA(int index) {
             Point2i p(index % resolution.x, index / resolution.x);
@@ -752,7 +816,7 @@ void WavefrontPathIntegrator::UpdateDisplayRGBFromFilm(Bounds2i pixelBounds) {
 
 void WavefrontPathIntegrator::StopDisplayThread() {
 #ifdef PBRT_BUILD_GPU_RENDERER
-    if (Options->useGPU) {
+    if (UsingOptiXGPUBackend()) {
         // Wait until rendering is all done before we start to shut down the
         // display stuff..
         if (!Options->displayServer.empty()) {
@@ -765,18 +829,52 @@ void WavefrontPathIntegrator::StopDisplayThread() {
         // Another synchronization to make sure no kernels are running on the
         // GPU so that we can safely access unified memory from the CPU.
         GPUWait();
-    }
+    } else if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        SYCLWait();
 #endif  // PBRT_BUILD_GPU_RENDERER
 }
 
 void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,
                                                         Float exposure, RGB *rgb) {
     Vector2i resolution = pixelBounds.Diagonal();
+#if PBRT_HAVE_SYCL_HEADERS
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+        if (!film.Is<RGBFilm>())
+            LOG_FATAL("SYCL framebuffer-update kernel path currently supports only rgb film.");
+        RGBFilm *rgbFilm = film.Cast<RGBFilm>();
+        Point2i pixelBoundsMin = film.PixelBounds().pMin;
+        if (!SYCLIsInitialized())
+            SYCLInit();
+        auto &queue = GetSYCLQueue();
+        try {
+            queue.parallel_for(pbrt_sycl::range<1>(resolution.x * resolution.y),
+                               [=](pbrt_sycl::id<1> id) {
+                                   int index = int(id[0]);
+                                   Point2i p(index % resolution.x, index / resolution.x);
+                                   rgb[index] =
+                                       exposure * rgbFilm->GetPixelRGB(p + pixelBoundsMin);
+                               });
+            queue.wait_and_throw();
+        } catch (const std::exception &e) {
+            LOG_ERROR("SYCL framebuffer-update kernel dispatch failed (%s). Falling back "
+                      "to CPU execution.",
+                      e.what());
+            pbrt::ParallelFor(0, resolution.x * resolution.y, [=](int index) {
+                Point2i p(index % resolution.x, index / resolution.x);
+                rgb[index] =
+                    exposure * rgbFilm->GetPixelRGB(p + pixelBoundsMin);
+            });
+        }
+        return;
+    }
+#endif
+    Film filmLocal = film;
+    Point2i pixelBoundsMin = film.PixelBounds().pMin;
     ParallelFor(
         "Update framebuffer", resolution.x * resolution.y,
         PBRT_CPU_GPU_LAMBDA(int index) {
             Point2i p(index % resolution.x, index / resolution.x);
-            rgb[index] = exposure * film.GetPixelRGB(p + film.PixelBounds().pMin);
+            rgb[index] = exposure * filmLocal.GetPixelRGB(p + pixelBoundsMin);
         });
 }
 

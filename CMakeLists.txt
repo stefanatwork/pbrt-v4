@@ -942,6 +942,7 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/gpu/sycl/memory.cpp
     src/pbrt/wavefront/camera.cpp
     src/pbrt/wavefront/film.cpp
+    src/pbrt/wavefront/integrator.cpp
     src/pbrt/wavefront/samples.cpp
     src/pbrt/util/primes.cpp
     src/pbrt/util/sobolmatrices.cpp
