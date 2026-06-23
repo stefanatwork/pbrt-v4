@@ -737,8 +737,13 @@ class GPUFloatImageTexture {
 class GPUSpectrumImageTexture {
   public:
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const {
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
+        assert(!"GPUSpectrumImageTexture::Evaluate should not be called on device");
+        return SampledSpectrum(0);
+#else
         LOG_FATAL("GPUSpectrumImageTexture::Evaluate called from CPU");
         return SampledSpectrum(0);
+#endif
     }
 
     static GPUSpectrumImageTexture *Create(const Transform &renderFromTexture,
@@ -755,8 +760,13 @@ class GPUSpectrumImageTexture {
 class GPUFloatImageTexture {
   public:
     Float Evaluate(const TextureEvalContext &) const {
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
+        assert(!"GPUFloatImageTexture::Evaluate should not be called on device");
+        return 0;
+#else
         LOG_FATAL("GPUFloatImageTexture::Evaluate called from CPU");
         return 0;
+#endif
     }
 
     static GPUFloatImageTexture *Create(const Transform &renderFromTexture,

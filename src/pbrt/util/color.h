@@ -446,9 +446,9 @@ class LinearColorEncoding {
 class sRGBColorEncoding {
   public:
     // sRGBColorEncoding Public Methods
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void ToLinear(pstd::span<const uint8_t> vin, pstd::span<Float> vout) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float ToFloatLinear(Float v) const;
     PBRT_CPU_GPU
     void FromLinear(pstd::span<const Float> vin, pstd::span<uint8_t> vout) const;
@@ -461,9 +461,9 @@ class GammaColorEncoding {
     PBRT_CPU_GPU
     GammaColorEncoding(Float gamma);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void ToLinear(pstd::span<const uint8_t> vin, pstd::span<Float> vout) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float ToFloatLinear(Float v) const;
     PBRT_CPU_GPU
     void FromLinear(pstd::span<const Float> vin, pstd::span<uint8_t> vout) const;

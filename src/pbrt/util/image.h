@@ -140,7 +140,12 @@ PBRT_CPU_GPU inline bool RemapPixelCoords(Point2i *pp, Point2i resolution,
         case WrapMode::Black:
             return false;
         default:
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
+            assert(!"Unhandled WrapMode mode");
+            return false;
+#else
             LOG_FATAL("Unhandled WrapMode mode");
+#endif
         }
     }
     return true;
@@ -271,8 +276,13 @@ class Image {
             return p32[PixelOffset(p) + c];
         }
         default:
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
+            assert(!"Unhandled PixelFormat");
+            return 0;
+#else
             LOG_FATAL("Unhandled PixelFormat");
             return 0;
+#endif
         }
     }
 

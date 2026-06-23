@@ -408,10 +408,10 @@ class ExhaustiveLightSampler {
   public:
     ExhaustiveLightSampler(pstd::span<const Light> lights, Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<SampledLight> Sample(const LightSampleContext &ctx, Float u) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float PMF(const LightSampleContext &ctx, Light light) const;
 
     PBRT_CPU_GPU

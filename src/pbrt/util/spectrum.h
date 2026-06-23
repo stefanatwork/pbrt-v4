@@ -536,7 +536,7 @@ class RGBAlbedoSpectrum {
     PBRT_CPU_GPU
     Float MaxValue() const { return rsp.MaxValue(); }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RGBAlbedoSpectrum(const RGBColorSpace &cs, RGB rgb);
 
     PBRT_CPU_GPU
@@ -562,7 +562,7 @@ class RGBUnboundedSpectrum {
     PBRT_CPU_GPU
     Float MaxValue() const { return scale * rsp.MaxValue(); }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RGBUnboundedSpectrum(const RGBColorSpace &cs, RGB rgb);
 
     PBRT_CPU_GPU
@@ -588,7 +588,7 @@ class RGBIlluminantSpectrum {
   public:
     // RGBIlluminantSpectrum Public Methods
     RGBIlluminantSpectrum() = default;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RGBIlluminantSpectrum(const RGBColorSpace &cs, RGB rgb);
 
     PBRT_CPU_GPU

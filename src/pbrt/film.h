@@ -455,7 +455,7 @@ class SpectralFilm : public FilmBase {
         }
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RGB GetPixelRGB(Point2i p, Float splatScale = 1) const;
 
     SpectralFilm(FilmBaseParameters p, Float lambdaMin, Float lambdaMax, int nBuckets,

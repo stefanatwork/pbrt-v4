@@ -550,91 +550,68 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     auto *infiniteLightsPtr = infiniteLights;
     LightSampler lightSamplerLocal = lightSampler;
     auto *psState = &pixelSampleState;
-    ForAllQueued(
-        "Handle escaped rays", escapedRayQueue, maxQueueSize,
-        PBRT_CPU_GPU_LAMBDA(const EscapedRayWorkItem w) {
-            // Compute weighted radiance for escaped ray
-            SampledSpectrum L(0.f);
-            for (const auto &light : *infiniteLightsPtr) {
-                if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
-                    // Compute path radiance contribution from infinite light
-                    PBRT_DBG("L %f %f %f %f beta %f %f %f %f Le %f %f %f %f\n", L[0], L[1],
-                             L[2], L[3], w.beta[0], w.beta[1], w.beta[2], w.beta[3],
-                             Le[0], Le[1], Le[2], Le[3]);
-                    PBRT_DBG("depth %d specularBounce %d pdf uni %f %f %f %f "
-                             "pdf nee %f %f %f %f\n",
-                             w.depth, w.specularBounce,
-                             w.r_u[0], w.r_u[1], w.r_u[2], w.r_u[3],
-                             w.r_l[0], w.r_l[1], w.r_l[2], w.r_l[3]);
-
-                    if (w.depth == 0 || w.specularBounce) {
-                        Float denom = w.r_u.Average();
-                        if ((denom > 0) && IsFinite(denom))
-                            L += w.beta * Le / denom;
-                    } else {
-                        // Compute MIS-weighted radiance contribution from infinite light
-                        LightSampleContext ctx = w.prevIntrCtx;
-                        Float lightChoicePDF = lightSamplerLocal.PMF(ctx, light);
-                        SampledSpectrum r_l =
-                            w.r_l * lightChoicePDF * light.PDF_Li(ctx, w.rayd, true);
-                        Float denom = (w.r_u + r_l).Average();
-                        if ((denom > 0) && IsFinite(denom))
-                            L += w.beta * Le / denom;
-                    }
+    // SYCL device-copyability currently rejects this closure due LightSampler captures.
+    // Keep this stage on CPU for now while intersection-heavy kernels run on SYCL.
+    pbrt::ParallelFor(0, escapedRayQueue->Size(), [&](int index) {
+        const EscapedRayWorkItem w = (*escapedRayQueue)[index];
+        // Compute weighted radiance for escaped ray
+        SampledSpectrum L(0.f);
+        for (const auto &light : *infiniteLightsPtr) {
+            if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
+                if (w.depth == 0 || w.specularBounce) {
+                    Float denom = w.r_u.Average();
+                    if ((denom > 0) && IsFinite(denom))
+                        L += w.beta * Le / denom;
+                } else {
+                    LightSampleContext ctx = w.prevIntrCtx;
+                    Float lightChoicePDF = lightSamplerLocal.PMF(ctx, light);
+                    SampledSpectrum r_l =
+                        w.r_l * lightChoicePDF * light.PDF_Li(ctx, w.rayd, true);
+                    Float denom = (w.r_u + r_l).Average();
+                    if ((denom > 0) && IsFinite(denom))
+                        L += w.beta * Le / denom;
                 }
             }
-
-            // Update pixel radiance if ray's radiance is nonzero
-            if (L) {
-                PBRT_DBG("Added L %f %f %f %f for escaped ray pixel index %d\n", L[0],
-                         L[1], L[2], L[3], w.pixelIndex);
-
-                L += psState->L[w.pixelIndex];
-                psState->L[w.pixelIndex] = L;
-            }
-        });
+        }
+        if (L) {
+            L += psState->L[w.pixelIndex];
+            psState->L[w.pixelIndex] = L;
+        }
+    });
 }
 
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     LightSampler lightSamplerLocal = lightSampler;
     auto *psState = &pixelSampleState;
-    ForAllQueued(
-        "Handle emitters hit by indirect rays", hitAreaLightQueue, maxQueueSize,
-        PBRT_CPU_GPU_LAMBDA(const HitAreaLightWorkItem w) {
-            // Find emitted radiance from surface that ray hit
-            SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
-            if (!Le)
-                return;
-            PBRT_DBG("Got Le %f %f %f %f from hit area light at depth %d\n", Le[0], Le[1],
-                     Le[2], Le[3], w.depth);
+    // SYCL device-copyability currently rejects this closure due LightSampler captures.
+    // Keep this stage on CPU for now while intersection-heavy kernels run on SYCL.
+    pbrt::ParallelFor(0, hitAreaLightQueue->Size(), [&](int index) {
+        const HitAreaLightWorkItem w = (*hitAreaLightQueue)[index];
+        SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
+        if (!Le)
+            return;
 
-            // Compute area light's weighted radiance contribution to the path
-            SampledSpectrum L(0.f);
-            if (w.depth == 0 || w.specularBounce) {
-                Float denom = w.r_u.Average();
-                if ((denom > 0) && IsFinite(denom))
-                    L = w.beta * Le / denom;
-            } else {
-                // Compute MIS-weighted radiance contribution from area light
-                Vector3f wi = -w.wo;
-                LightSampleContext ctx = w.prevIntrCtx;
-                Float lightChoicePDF = lightSamplerLocal.PMF(ctx, w.areaLight);
-                Float lightPDF = lightChoicePDF * w.areaLight.PDF_Li(ctx, wi, true);
+        SampledSpectrum L(0.f);
+        if (w.depth == 0 || w.specularBounce) {
+            Float denom = w.r_u.Average();
+            if ((denom > 0) && IsFinite(denom))
+                L = w.beta * Le / denom;
+        } else {
+            Vector3f wi = -w.wo;
+            LightSampleContext ctx = w.prevIntrCtx;
+            Float lightChoicePDF = lightSamplerLocal.PMF(ctx, w.areaLight);
+            Float lightPDF = lightChoicePDF * w.areaLight.PDF_Li(ctx, wi, true);
 
-                SampledSpectrum r_u = w.r_u;
-                SampledSpectrum r_l = w.r_l * lightPDF;
-                Float denom = (r_u + r_l).Average();
-                if ((denom > 0) && IsFinite(denom))
-                    L = w.beta * Le / denom;
-            }
+            SampledSpectrum r_u = w.r_u;
+            SampledSpectrum r_l = w.r_l * lightPDF;
+            Float denom = (r_u + r_l).Average();
+            if ((denom > 0) && IsFinite(denom))
+                L = w.beta * Le / denom;
+        }
 
-            PBRT_DBG("Added L %f %f %f %f for pixel index %d\n", L[0], L[1], L[2], L[3],
-                     w.pixelIndex);
-
-            // Update _L_ in _PixelSampleState_ for area light's radiance
-            L += psState->L[w.pixelIndex];
-            psState->L[w.pixelIndex] = L;
-        });
+        L += psState->L[w.pixelIndex];
+        psState->L[w.pixelIndex] = L;
+    });
 }
 
 void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
@@ -864,12 +841,19 @@ void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,
 #endif
     Film filmLocal = film;
     Point2i pixelBoundsMin = film.PixelBounds().pMin;
+#if defined(PBRT_SYCL_KERNELS_ENABLED)
+    pbrt::ParallelFor(0, resolution.x * resolution.y, [=](int index) {
+        Point2i p(index % resolution.x, index / resolution.x);
+        rgb[index] = exposure * filmLocal.GetPixelRGB(p + pixelBoundsMin);
+    });
+#else
     ParallelFor(
         "Update framebuffer", resolution.x * resolution.y,
         PBRT_CPU_GPU_LAMBDA(int index) {
             Point2i p(index % resolution.x, index / resolution.x);
             rgb[index] = exposure * filmLocal.GetPixelRGB(p + pixelBoundsMin);
         });
+#endif
 }
 
 }  // namespace pbrt

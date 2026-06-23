@@ -110,7 +110,12 @@ template <typename... Args>
 inline void LogFatal(LogLevel level, const char *file, int line, const char *fmt,
                      Args &&...args) {
 #if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
-    LogFatal(level, file, line, fmt);  // just the format string #yolo
+    (void)level;
+    (void)file;
+    (void)line;
+    (void)fmt;
+    (void)sizeof...(args);
+    __builtin_trap();
 #else
     std::string s = StringPrintf(fmt, std::forward<Args>(args)...);
     LogFatal(level, file, line, s.c_str());

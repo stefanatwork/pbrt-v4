@@ -951,15 +951,6 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/wavefront/surfscatter.cpp
     src/pbrt/util/primes.cpp
     src/pbrt/util/sobolmatrices.cpp
-    src/pbrt/util/math.cpp
-    src/pbrt/util/spectrum.cpp
-    src/pbrt/util/color.cpp
-    src/pbrt/lights.cpp
-    src/pbrt/lightsamplers.cpp
-    src/pbrt/bxdfs.cpp
-    src/pbrt/materials.cpp
-    src/pbrt/textures.cpp
-    src/pbrt/shapes.cpp
     PROPERTIES
     COMPILE_OPTIONS "-fsycl;-fsycl-device-code-split=per_kernel")
   # Second set: TUs that define SYCL kernels or export PBRT_CPU_GPU functions as
@@ -968,21 +959,9 @@ if (PBRT_BUILD_SYCL_BACKEND)
   set_source_files_properties (
     src/pbrt/wavefront/camera.cpp
     src/pbrt/wavefront/film.cpp
-    src/pbrt/wavefront/media.cpp
     src/pbrt/wavefront/samples.cpp
-    src/pbrt/wavefront/subsurface.cpp
-    src/pbrt/wavefront/surfscatter.cpp
     src/pbrt/wavefront/integrator.cpp
     src/pbrt/gpu/sycl/aggregate.cpp
-    src/pbrt/util/math.cpp
-    src/pbrt/util/spectrum.cpp
-    src/pbrt/util/color.cpp
-    src/pbrt/lights.cpp
-    src/pbrt/lightsamplers.cpp
-    src/pbrt/bxdfs.cpp
-    src/pbrt/materials.cpp
-    src/pbrt/textures.cpp
-    src/pbrt/shapes.cpp
     PROPERTIES
     COMPILE_DEFINITIONS "PBRT_SYCL_KERNELS_ENABLED")
 endif ()

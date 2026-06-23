@@ -300,7 +300,7 @@ class MixMaterial {
 
     PBRT_CPU_GPU
     FloatTexture GetDisplacement() const {
-#ifndef PBRT_IS_GPU_CODE
+#if !defined(PBRT_IS_GPU_CODE) && !defined(PBRT_SYCL_KERNELS_ENABLED)
         LOG_FATAL("Shouldn't be called");
 #endif
         return nullptr;
@@ -308,7 +308,7 @@ class MixMaterial {
 
     PBRT_CPU_GPU
     const Image *GetNormalMap() const {
-#ifndef PBRT_IS_GPU_CODE
+#if !defined(PBRT_IS_GPU_CODE) && !defined(PBRT_SYCL_KERNELS_ENABLED)
         LOG_FATAL("Shouldn't be called");
 #endif
         return nullptr;
