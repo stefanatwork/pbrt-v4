@@ -189,6 +189,75 @@ void SyclAggregate::IntersectShadow(int maxRays, ShadowRayQueue *shadowRayQueue,
 void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueue,
                                       SOA<PixelSampleState> *pixelSampleState) const {
     Primitive aggregate = this->aggregate;
+#if defined(PBRT_SYCL_KERNELS_ENABLED) && PBRT_HAVE_SYCL_HEADERS
+    if (aggregate && aggregate.Is<EmbreeAggregate>()) {
+        const EmbreeAggregate *embree = aggregate.Cast<EmbreeAggregate>();
+        if (embree->HasSYCLGPUTraversal()) {
+            int nRays = shadowRayQueue->Size();
+            auto &queue = GetSYCLQueue();
+            RTCTraversable traversable = embree->GetSYCLTraversable();
+            RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+
+            int *needsCPUTrace = pbrt_sycl::malloc_shared<int>(nRays, queue);
+            if (!needsCPUTrace)
+                LOG_FATAL("Unable to allocate SYCL shared buffer for shadow-tr traversal.");
+
+            SYCLParallelFor("SYCL IntersectShadowTr (vacuum)", nRays, [=](int index) {
+                const ShadowRayWorkItem w = (*shadowRayQueue)[index];
+                if (w.ray.medium) {
+                    needsCPUTrace[index] = 1;
+                    return;
+                }
+
+                RTCRay rtcRay;
+                rtcRay.org_x = w.ray.o.x;
+                rtcRay.org_y = w.ray.o.y;
+                rtcRay.org_z = w.ray.o.z;
+                rtcRay.dir_x = w.ray.d.x;
+                rtcRay.dir_y = w.ray.d.y;
+                rtcRay.dir_z = w.ray.d.z;
+                rtcRay.tnear = ShadowEpsilon;
+                rtcRay.tfar = w.tMax;
+                rtcRay.mask = 0xFFFFFFFF;
+                rtcRay.flags = 0;
+                rtcRay.time = w.ray.time;
+                rtcRay.id = 0;
+
+                RTCOccludedArguments args;
+                rtcInitOccludedArguments(&args);
+                args.feature_mask = featureMask;
+                rtcTraversableOccluded1(traversable, &rtcRay, &args);
+
+                bool hit = rtcRay.tfar < 0;
+                RecordShadowRayResult(w, pixelSampleState, hit);
+                needsCPUTrace[index] = 0;
+            });
+
+            ParallelFor(0, nRays, [=](int index) {
+                if (!needsCPUTrace[index])
+                    return;
+
+                const ShadowRayWorkItem w = (*shadowRayQueue)[index];
+                pstd::optional<ShapeIntersection> si;
+                TraceTransmittance(
+                    w, pixelSampleState,
+                    [&](Ray ray, Float tMax) -> TransmittanceTraceResult {
+                        si = aggregate.Intersect(ray, tMax);
+
+                        if (!si)
+                            return TransmittanceTraceResult{false, Point3f(), Material()};
+                        else
+                            return TransmittanceTraceResult{true, si->intr.p(),
+                                                            si->intr.material};
+                    },
+                    [&](Point3f p) -> Ray { return si->intr.SpawnRayTo(p); });
+            });
+
+            pbrt_sycl::free(needsCPUTrace, queue);
+            return;
+        }
+    }
+#endif
     ParallelFor(0, shadowRayQueue->Size(), [=](int index) {
         const ShadowRayWorkItem w = (*shadowRayQueue)[index];
         pstd::optional<ShapeIntersection> si;
