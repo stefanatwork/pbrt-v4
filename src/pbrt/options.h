@@ -65,6 +65,10 @@ struct PBRTOptions : BasicPBRTOptions {
 // Options Global Variable Declaration
 extern PBRTOptions *Options;
 
+inline bool UsingOptiXGPUBackend() {
+    return Options && Options->useGPU && Options->gpuBackend == GPUBackend::OptiX;
+}
+
 #if defined(PBRT_BUILD_GPU_RENDERER)
 #if defined(__CUDACC__)
 extern __constant__ BasicPBRTOptions OptionsGPU;

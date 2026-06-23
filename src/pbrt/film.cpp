@@ -585,9 +585,10 @@ RGBFilm *RGBFilm::Create(const ParameterDictionary &parameters, Float exposureTi
 }
 
 // GBufferFilm Method Definitions
-PBRT_CPU_GPU void GBufferFilm::AddSample(Point2i pFilm, SampledSpectrum L,
-                            const SampledWavelengths &lambda,
-                            const VisibleSurface *visibleSurface, Float weight) {
+PBRT_CPU_GPU PBRT_SYCL_EXTERNAL void
+GBufferFilm::AddSample(Point2i pFilm, SampledSpectrum L,
+                       const SampledWavelengths &lambda,
+                       const VisibleSurface *visibleSurface, Float weight) {
     RGB rgb = sensor->ToSensorRGB(L, lambda);
     Float m = std::max({rgb.r, rgb.g, rgb.b});
     if (m > maxComponentValue)

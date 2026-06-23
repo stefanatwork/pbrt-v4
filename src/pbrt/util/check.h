@@ -18,7 +18,7 @@ namespace pbrt {
 
 void PrintStackTrace();
 
-#ifdef PBRT_IS_GPU_CODE
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
 
 #define CHECK(x) assert(x)
 #define CHECK_IMPL(a, b, op) assert((a)op(b))
@@ -52,7 +52,7 @@ void PrintStackTrace();
                       va, #b, vb);                                                     \
     } while (false) /* swallow semicolon */
 
-#endif  // PBRT_IS_GPU_CODE
+#endif  // PBRT_IS_GPU_CODE || PBRT_SYCL_KERNELS_ENABLED
 
 #ifdef PBRT_DEBUG_BUILD
 
@@ -86,7 +86,7 @@ void PrintStackTrace();
 #define CHECK_RARE_TO_STRING(x) #x
 #define CHECK_RARE_EXPAND_AND_TO_STRING(x) CHECK_RARE_TO_STRING(x)
 
-#ifdef PBRT_IS_GPU_CODE
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
 
 #define CHECK_RARE(freq, condition)
 #define DCHECK_RARE(freq, condition)
@@ -117,7 +117,7 @@ void PrintStackTrace();
 #define DCHECK_RARE(freq, condition)
 #endif  // NDEBUG
 
-#endif  // PBRT_IS_GPU_CODE
+#endif  // PBRT_IS_GPU_CODE || PBRT_SYCL_KERNELS_ENABLED
 
 // CheckCallbackScope Definition
 class CheckCallbackScope {

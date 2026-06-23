@@ -298,8 +298,8 @@ class OrthographicCamera : public ProjectiveCamera {
     }
 
     PBRT_CPU_GPU
-    pstd::optional<CameraRay> GenerateRay(CameraSample sample,
-                                          SampledWavelengths &lambda) const;
+    PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
+    GenerateRay(CameraSample sample, SampledWavelengths &lambda) const;
 
     PBRT_CPU_GPU
     pstd::optional<CameraRayDifferential> GenerateRayDifferential(
@@ -377,8 +377,30 @@ class PerspectiveCamera : public ProjectiveCamera {
                                      Allocator alloc = {});
 
     PBRT_CPU_GPU
-    pstd::optional<CameraRay> GenerateRay(CameraSample sample,
-                                          SampledWavelengths &lambda) const;
+    PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
+    GenerateRay(CameraSample sample, SampledWavelengths &lambda) const;
+
+    PBRT_CPU_GPU
+    pstd::optional<CameraRay> GenerateRayInline(CameraSample sample,
+                                                SampledWavelengths &lambda) const {
+        Point3f pFilm = Point3f(sample.pFilm.x, sample.pFilm.y, 0);
+        Point3f pCamera = cameraFromRaster(pFilm);
+
+        Ray ray(Point3f(0, 0, 0), Normalize(Vector3f(pCamera)), SampleTime(sample.time),
+                medium);
+        if (lensRadius > 0) {
+            Point2f pLens = lensRadius * SampleUniformDiskConcentric(sample.pLens);
+            Float ft = focalDistance / ray.d.z;
+            Point3f pFocus = ray(ft);
+            ray.o = Point3f(pLens.x, pLens.y, 0);
+            ray.d = Normalize(pFocus - ray.o);
+        }
+        Float time = ray.time;
+        const Transform &renderFromCamera = cameraTransform.RenderFromCamera().startTransform;
+        Point3f o = renderFromCamera(ray.o);
+        Vector3f d = renderFromCamera(ray.d);
+        return CameraRay{Ray(o, d, time, ray.medium)};
+    }
 
     PBRT_CPU_GPU
     pstd::optional<CameraRayDifferential> GenerateRayDifferential(
@@ -421,8 +443,8 @@ class SphericalCamera : public CameraBase {
                                    Allocator alloc = {});
 
     PBRT_CPU_GPU
-    pstd::optional<CameraRay> GenerateRay(CameraSample sample,
-                                          SampledWavelengths &lambda) const;
+    PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
+    GenerateRay(CameraSample sample, SampledWavelengths &lambda) const;
 
     PBRT_CPU_GPU
     pstd::optional<CameraRayDifferential> GenerateRayDifferential(
@@ -476,8 +498,8 @@ class RealisticCamera : public CameraBase {
                                    Allocator alloc = {});
 
     PBRT_CPU_GPU
-    pstd::optional<CameraRay> GenerateRay(CameraSample sample,
-                                          SampledWavelengths &lambda) const;
+    PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
+    GenerateRay(CameraSample sample, SampledWavelengths &lambda) const;
 
     PBRT_CPU_GPU
     pstd::optional<CameraRayDifferential> GenerateRayDifferential(

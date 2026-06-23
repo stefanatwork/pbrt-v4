@@ -10,6 +10,8 @@
 #include <pbrt/options.h>
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/util.h>
+#elif defined(PBRT_BUILD_SYCL_BACKEND)
+#include <pbrt/gpu/sycl/device.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
 #include <pbrt/util/parallel.h>
 #include <pbrt/util/pstd.h>
@@ -48,34 +50,50 @@ class WorkQueue : public SOA<WorkItem> {
         SOA<WorkItem>::operator=(w);
 #if defined(PBRT_IS_GPU_CODE) && defined(PBRT_USE_LEGACY_CUDA_ATOMICS)
         size = w.size;
+#elif defined(PBRT_IS_GPU_CODE)
+        size.store(w.size.load(cuda::std::memory_order_relaxed),
+                   cuda::std::memory_order_relaxed);
 #else
-        size.store(w.size.load());
+        size = w.size;
 #endif
         return *this;
     }
 
     PBRT_CPU_GPU
     int Size() const {
-#ifdef PBRT_IS_GPU_CODE
+#if defined(__SYCL_DEVICE_ONLY__) && PBRT_HAVE_SYCL_HEADERS
+        int &sizeRef = const_cast<int &>(size);
+        pbrt_sycl::atomic_ref<int, pbrt_sycl::memory_order::relaxed,
+                              pbrt_sycl::memory_scope::device,
+                              pbrt_sycl::access::address_space::generic_space>
+            atomicSize(sizeRef);
+        return atomicSize.load();
+#elif defined(PBRT_IS_GPU_CODE)
 #ifdef PBRT_USE_LEGACY_CUDA_ATOMICS
         return size;
 #else
         return size.load(cuda::std::memory_order_relaxed);
 #endif
 #else
-        return size.load(std::memory_order_relaxed);
+        return __atomic_load_n(&size, __ATOMIC_RELAXED);
 #endif
     }
     PBRT_CPU_GPU
     void Reset() {
-#ifdef PBRT_IS_GPU_CODE
+#if defined(__SYCL_DEVICE_ONLY__) && PBRT_HAVE_SYCL_HEADERS
+        pbrt_sycl::atomic_ref<int, pbrt_sycl::memory_order::relaxed,
+                              pbrt_sycl::memory_scope::device,
+                              pbrt_sycl::access::address_space::generic_space>
+            atomicSize(size);
+        atomicSize.store(0);
+#elif defined(PBRT_IS_GPU_CODE)
 #ifdef PBRT_USE_LEGACY_CUDA_ATOMICS
         size = 0;
 #else
         size.store(0, cuda::std::memory_order_relaxed);
 #endif
 #else
-        size.store(0, std::memory_order_relaxed);
+        __atomic_store_n(&size, 0, __ATOMIC_RELAXED);
 #endif
     }
 
@@ -90,27 +108,33 @@ class WorkQueue : public SOA<WorkItem> {
     // WorkQueue Protected Methods
     PBRT_CPU_GPU
     int AllocateEntry() {
-#ifdef PBRT_IS_GPU_CODE
+#if defined(__SYCL_DEVICE_ONLY__) && PBRT_HAVE_SYCL_HEADERS
+        pbrt_sycl::atomic_ref<int, pbrt_sycl::memory_order::relaxed,
+                              pbrt_sycl::memory_scope::device,
+                              pbrt_sycl::access::address_space::generic_space>
+            atomicSize(size);
+        return atomicSize.fetch_add(1);
+#elif defined(PBRT_IS_GPU_CODE)
 #ifdef PBRT_USE_LEGACY_CUDA_ATOMICS
         return atomicAdd(&size, 1);
 #else
         return size.fetch_add(1, cuda::std::memory_order_relaxed);
 #endif
 #else
-        return size.fetch_add(1, std::memory_order_relaxed);
+        return __atomic_fetch_add(&size, 1, __ATOMIC_RELAXED);
 #endif
     }
 
   private:
     // WorkQueue Private Members
-#ifdef PBRT_IS_GPU_CODE
+#if defined(PBRT_IS_GPU_CODE)
 #ifdef PBRT_USE_LEGACY_CUDA_ATOMICS
     int size = 0;
 #else
     cuda::atomic<int, cuda::thread_scope_device> size{0};
 #endif
 #else
-    std::atomic<int> size{0};
+    int size = 0;
 #endif  // PBRT_IS_GPU_CODE
 };
 
@@ -119,11 +143,21 @@ template <typename F, typename WorkItem>
 void ForAllQueued(const char *desc, const WorkQueue<WorkItem> *q, int maxQueued,
                   F &&func) {
     if (Options->useGPU) {
-        // Launch GPU threads to process _q_ using _func_
+        // Launch backend-selected parallel workers to process _q_ using _func_.
 #ifdef PBRT_BUILD_GPU_RENDERER
-        GPUParallelFor(desc, maxQueued, [=] PBRT_GPU(int index) mutable {
+        BackendGPUParallelFor(desc, maxQueued, [=] PBRT_GPU(int index) mutable {
             if (index >= q->Size())
                 return;
+            func((*q)[index]);
+        });
+#elif defined(PBRT_BUILD_SYCL_BACKEND)
+        int nQueued = q->Size();
+        if (nQueued < 0 || nQueued > maxQueued) {
+            LOG_ERROR("SYCL queue size out of range for \"%s\": %d (max %d); clamping.",
+                      desc ? desc : "unnamed queue", nQueued, maxQueued);
+            nQueued = Clamp(nQueued, 0, maxQueued);
+        }
+        SYCLParallelFor(desc, nQueued, [=](int index) mutable {
             func((*q)[index]);
         });
 #else

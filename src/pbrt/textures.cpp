@@ -28,6 +28,15 @@
 #undef RGB
 #endif
 
+// In SYCL builds, promote all PBRT_CPU_GPU function definitions in this TU to
+// SYCL_EXTERNAL device functions, making them callable from SYCL kernels in other TUs.
+// Must come after all #includes so lambda syntax ([=] PBRT_CPU_GPU(..)) in headers
+// is unaffected.
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(PBRT_SYCL_KERNELS_ENABLED)
+#undef PBRT_CPU_GPU
+#define PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
+#endif
+
 namespace pbrt {
 
 std::string TextureEvalContext::ToString() const {
@@ -356,10 +365,10 @@ std::string FBmTexture::ToString() const {
 }
 
 // SpectrumImageTexture Method Definitions
-SampledSpectrum SpectrumImageTexture::Evaluate(TextureEvalContext ctx,
+PBRT_CPU_GPU SampledSpectrum SpectrumImageTexture::Evaluate(TextureEvalContext ctx,
                                                SampledWavelengths lambda) const {
-#ifdef PBRT_IS_GPU_CODE
-    assert(!"Should not be called in GPU code");
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
+    assert(!"Should not be called in GPU/SYCL code");
     return SampledSpectrum(0);
 #else
     // Apply texture mapping and flip $t$ coordinate for image texture lookup
@@ -1548,11 +1557,11 @@ SpectrumTexture SpectrumTexture::Create(const std::string &name,
 }
 
 // UniversalTextureEvaluator Method Definitions
-Float UniversalTextureEvaluator::operator()(FloatTexture tex, TextureEvalContext ctx) {
+PBRT_CPU_GPU Float UniversalTextureEvaluator::operator()(FloatTexture tex, TextureEvalContext ctx) {
     return tex.Evaluate(ctx);
 }
 
-SampledSpectrum UniversalTextureEvaluator::operator()(SpectrumTexture tex,
+PBRT_CPU_GPU SampledSpectrum UniversalTextureEvaluator::operator()(SpectrumTexture tex,
                                                       TextureEvalContext ctx,
                                                       SampledWavelengths lambda) {
     return tex.Evaluate(ctx, lambda);

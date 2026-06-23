@@ -4,10 +4,16 @@
 
 #include <pbrt/pbrt.h>
 
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
+#include <pbrt/gpu/sycl/device.h>
+#endif
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/memory.h>
 #include <pbrt/gpu/util.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/memory.h>
+#endif
 #include <pbrt/options.h>
 #include <pbrt/shapes.h>
 #include <pbrt/util/check.h>
@@ -65,7 +71,7 @@ void InitPBRT(const PBRTOptions &opt) {
 #if defined(PBRT_IS_WINDOWS)
     SetUnhandledExceptionFilter(handleExceptions);
 #if defined(PBRT_BUILD_GPU_RENDERER)
-    if (Options->useGPU && Options->gpuDevice && !getenv("CUDA_VISIBLE_DEVICES")) {
+    if (UsingOptiXGPUBackend() && Options->gpuDevice && !getenv("CUDA_VISIBLE_DEVICES")) {
         // Limit CUDA to considering only a single GPU on Windows.  pbrt
         // only uses a single GPU anyway, and if there are multiple GPUs
         // plugged in with different architectures, pbrt's use of unified
@@ -83,7 +89,7 @@ void InitPBRT(const PBRTOptions &opt) {
     if (Options->quiet)
         SuppressErrorMessages();
 
-    InitLogging(opt.logLevel, opt.logFile, opt.logUtilization, Options->useGPU);
+    InitLogging(opt.logLevel, opt.logFile, opt.logUtilization, UsingOptiXGPUBackend());
 
     // General \pbrt Initialization
     int nThreads = Options->nThreads != 0 ? Options->nThreads : AvailableCores();
@@ -91,20 +97,36 @@ void InitPBRT(const PBRTOptions &opt) {
                              // profiler is initialized.
 
     if (Options->useGPU) {
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
         if (Options->gpuBackend == GPUBackend::SYCL) {
-            Warning("SYCL GPU backend is phase-1 scaffolding; wavefront intersection "
-                    "kernels are not ported yet.");
+            SYCLInit();
+            Warning("SYCL backend is running in fallback mode; wavefront queue kernels "
+                    "are being ported incrementally.");
+        } else {
+        #ifdef PBRT_BUILD_GPU_RENDERER
+            CHECK_EQ(Options->gpuBackend, GPUBackend::OptiX);
+            GPUInit();
+
+            CopyOptionsToGPU();
+        #else
+            LOG_FATAL("OptiX backend requested but this build does not include CUDA/OptiX.");
+        #endif
         }
-
-        GPUInit();
-
-        CopyOptionsToGPU();
-
         // Leak this so memory it allocates isn't freed
+        pstd::pmr::memory_resource *gpuResource = nullptr;
+        if (Options->gpuBackend == GPUBackend::SYCL) {
+        #ifdef PBRT_BUILD_SYCL_BACKEND
+            gpuResource = &SYCLTrackedMemoryResource::singleton;
+        #else
+            LOG_FATAL("SYCL backend requested but this build does not include SYCL support.");
+        #endif
+        } else {
+        #ifdef PBRT_BUILD_GPU_RENDERER
+            gpuResource = GPUTrackedMemoryResource();
+        #endif
+        }
         pstd::pmr::monotonic_buffer_resource *bufferResource =
-            new pstd::pmr::monotonic_buffer_resource(
-                1024 * 1024, &CUDATrackedMemoryResource::singleton);
+            new pstd::pmr::monotonic_buffer_resource(1024 * 1024, gpuResource);
         Allocator alloc(bufferResource);
         ColorEncoding::Init(alloc);
         Spectra::Init(alloc);
@@ -114,7 +136,7 @@ void InitPBRT(const PBRTOptions &opt) {
         Triangle::Init(alloc);
         BilinearPatch::Init(alloc);
 #else
-        LOG_FATAL("Options::useGPU set with non-GPU build");
+        LOG_FATAL("Options::useGPU set, but this build has neither CUDA/OptiX nor SYCL.");
 #endif
     } else {
         ColorEncoding::Init(Allocator{});

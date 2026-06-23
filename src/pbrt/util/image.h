@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <vector>
@@ -423,10 +424,9 @@ class Image {
 
 // Image Inline Method Definitions
 inline void Image::SetChannel(Point2i p, int c, Float value) {
-    // CHECK(!IsNaN(value));
-    if (IsNaN(value)) {
+    if (!std::isfinite(value)) {
 #ifndef PBRT_IS_GPU_CODE
-        LOG_ERROR("NaN at pixel %d,%d comp %d", p.x, p.y, c);
+        LOG_ERROR("Non-finite sample at pixel %d,%d comp %d", p.x, p.y, c);
 #endif
         value = 0;
     }

@@ -483,11 +483,11 @@ class DiffuseAreaLight : public LightBase {
     bool AlphaMasked(const Interaction &intr) const {
         if (!alpha)
             return false;
-#ifdef PBRT_IS_GPU_CODE
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
         Float a = BasicTextureEvaluator()(alpha, intr);
 #else
         Float a = UniversalTextureEvaluator()(alpha, intr);
-#endif  // PBRT_IS_GPU_CODE
+#endif
         if (a >= 1)
             return false;
         if (a <= 0)

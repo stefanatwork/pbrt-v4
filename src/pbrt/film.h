@@ -330,8 +330,9 @@ class GBufferFilm : public FilmBase {
                                Allocator alloc);
 
     PBRT_CPU_GPU
-    void AddSample(Point2i pFilm, SampledSpectrum L, const SampledWavelengths &lambda,
-                   const VisibleSurface *visibleSurface, Float weight);
+    PBRT_SYCL_EXTERNAL void
+    AddSample(Point2i pFilm, SampledSpectrum L, const SampledWavelengths &lambda,
+              const VisibleSurface *visibleSurface, Float weight);
 
     PBRT_CPU_GPU
     void AddSplat(Point2f p, SampledSpectrum v, const SampledWavelengths &lambda);

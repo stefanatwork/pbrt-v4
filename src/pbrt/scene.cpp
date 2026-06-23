@@ -9,6 +9,9 @@
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/memory.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/memory.h>
+#endif
 #include <pbrt/materials.h>
 #include <pbrt/options.h>
 #include <pbrt/paramdict.h>
@@ -82,15 +85,25 @@ STAT_COUNTER("Scene/Object instances used", nObjectInstancesUsed);
 // BasicSceneBuilder Method Definitions
 BasicSceneBuilder::BasicSceneBuilder(BasicScene *scene)
     : scene(scene)
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER)
       ,
-      transformCache(Options->useGPU ? Allocator(&CUDATrackedMemoryResource::singleton)
+      transformCache(Options->useGPU ? Allocator(GPUTrackedMemoryResource()) : Allocator())
+#elif defined(PBRT_BUILD_SYCL_BACKEND)
+      ,
+      transformCache(Options->useGPU ? Allocator(&SYCLTrackedMemoryResource::singleton)
                                      : Allocator())
 #endif
 {
     // Set scene defaults
     camera.name = SceneEntity::internedStrings.Lookup("perspective");
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        sampler.name = SceneEntity::internedStrings.Lookup("independent");
+    else
+        sampler.name = SceneEntity::internedStrings.Lookup("zsobol");
+#else
     sampler.name = SceneEntity::internedStrings.Lookup("zsobol");
+#endif
     filter.name = SceneEntity::internedStrings.Lookup("gaussian");
     integrator.name = SceneEntity::internedStrings.Lookup("volpath");
     accelerator.name = SceneEntity::internedStrings.Lookup("bvh");
@@ -860,9 +873,12 @@ std::unique_ptr<Integrator> BasicScene::CreateIntegrator(
 BasicScene::BasicScene()
     : threadAllocators([]() {
           pstd::pmr::memory_resource *baseResource = pstd::pmr::get_default_resource();
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER)
           if (Options->useGPU)
-              baseResource = &CUDATrackedMemoryResource::singleton;
+              baseResource = GPUTrackedMemoryResource();
+#elif defined(PBRT_BUILD_SYCL_BACKEND)
+          if (Options->useGPU)
+              baseResource = &SYCLTrackedMemoryResource::singleton;
 #endif
           pstd::pmr::monotonic_buffer_resource *resource =
               new pstd::pmr::monotonic_buffer_resource(1024 * 1024, baseResource);
@@ -941,6 +957,7 @@ void BasicScene::AddFloatTexture(std::string name, TextureSceneEntity texture) {
     }
     loadingTextureFilenames.insert(filename);
 
+    bool gpuTextures = UsingOptiXGPUBackend();
     auto create = [=](TextureSceneEntity texture) {
         Allocator alloc = threadAllocators.Get();
 
@@ -949,7 +966,7 @@ void BasicScene::AddFloatTexture(std::string name, TextureSceneEntity texture) {
         // anyway.
         TextureParameterDictionary texDict(&texture.parameters, nullptr);
         return FloatTexture::Create(texture.name, renderFromTexture, texDict,
-                                    &texture.loc, alloc, Options->useGPU);
+                                    &texture.loc, alloc, gpuTextures);
     };
     floatTextureJobs[name] = RunAsync(create, texture);
 }
@@ -985,6 +1002,7 @@ void BasicScene::AddSpectrumTexture(std::string name, TextureSceneEntity texture
 
     asyncSpectrumTextures.push_back(std::make_pair(name, texture));
 
+    bool gpuTextures = UsingOptiXGPUBackend();
     auto create = [=](TextureSceneEntity texture) {
         Allocator alloc = threadAllocators.Get();
 
@@ -995,7 +1013,7 @@ void BasicScene::AddSpectrumTexture(std::string name, TextureSceneEntity texture
         // types in CreateTextures().
         return SpectrumTexture::Create(texture.name, renderFromTexture, texDict,
                                        SpectrumType::Albedo, &texture.loc, alloc,
-                                       Options->useGPU);
+                                       gpuTextures);
     };
     spectrumTextureJobs[name] = RunAsync(create, texture);
 }
@@ -1192,6 +1210,7 @@ NamedTextures BasicScene::CreateTextures() {
     LOG_VERBOSE("Finished consuming texture futures");
 
     LOG_VERBOSE("Starting to create remaining textures");
+    bool gpuTextures = UsingOptiXGPUBackend();
     Allocator alloc = threadAllocators.Get();
     // Create the other SpectrumTypes for the spectrum textures.
     for (const auto &tex : asyncSpectrumTextures) {
@@ -1203,10 +1222,10 @@ NamedTextures BasicScene::CreateTextures() {
         // These should be fast since they should hit the texture cache
         SpectrumTexture unboundedTex = SpectrumTexture::Create(
             tex.second.name, renderFromTexture, texDict, SpectrumType::Unbounded,
-            &tex.second.loc, alloc, Options->useGPU);
+            &tex.second.loc, alloc, gpuTextures);
         SpectrumTexture illumTex = SpectrumTexture::Create(
             tex.second.name, renderFromTexture, texDict, SpectrumType::Illuminant,
-            &tex.second.loc, alloc, Options->useGPU);
+            &tex.second.loc, alloc, gpuTextures);
 
         textures.unboundedSpectrumTextures[tex.first] = unboundedTex;
         textures.illuminantSpectrumTextures[tex.first] = illumTex;
@@ -1219,7 +1238,7 @@ NamedTextures BasicScene::CreateTextures() {
         pbrt::Transform renderFromTexture = tex.second.renderFromObject.startTransform;
         TextureParameterDictionary texDict(&tex.second.parameters, &textures);
         FloatTexture t = FloatTexture::Create(tex.second.name, renderFromTexture, texDict,
-                                              &tex.second.loc, alloc, Options->useGPU);
+                                              &tex.second.loc, alloc, gpuTextures);
         textures.floatTextures[tex.first] = t;
     }
 
@@ -1234,13 +1253,13 @@ NamedTextures BasicScene::CreateTextures() {
         TextureParameterDictionary texDict(&tex.second.parameters, &textures);
         SpectrumTexture albedoTex = SpectrumTexture::Create(
             tex.second.name, renderFromTexture, texDict, SpectrumType::Albedo,
-            &tex.second.loc, alloc, Options->useGPU);
+            &tex.second.loc, alloc, gpuTextures);
         SpectrumTexture unboundedTex = SpectrumTexture::Create(
             tex.second.name, renderFromTexture, texDict, SpectrumType::Unbounded,
-            &tex.second.loc, alloc, Options->useGPU);
+            &tex.second.loc, alloc, gpuTextures);
         SpectrumTexture illumTex = SpectrumTexture::Create(
             tex.second.name, renderFromTexture, texDict, SpectrumType::Illuminant,
-            &tex.second.loc, alloc, Options->useGPU);
+            &tex.second.loc, alloc, gpuTextures);
 
         textures.albedoSpectrumTextures[tex.first] = albedoTex;
         textures.unboundedSpectrumTextures[tex.first] = unboundedTex;
@@ -1583,9 +1602,20 @@ Primitive BasicScene::CreateAggregate(
     // Accelerator
     Primitive aggregate = nullptr;
     LOG_VERBOSE("Starting top-level accelerator");
-    if (!primitives.empty())
-        aggregate = CreateAccelerator(accelerator.name, std::move(primitives),
-                                      accelerator.parameters);
+    if (!primitives.empty()) {
+        std::string acceleratorName = accelerator.name;
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
+        if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
+            acceleratorName != "embree") {
+            Warning("SYCL backend requires Embree accelerator. Overriding \"%s\" to "
+                    "\"embree\" for top-level aggregate construction.",
+                    acceleratorName);
+            acceleratorName = "embree";
+        }
+#endif
+        aggregate =
+            CreateAccelerator(acceleratorName, std::move(primitives), accelerator.parameters);
+    }
     LOG_VERBOSE("Finished top-level accelerator");
     return aggregate;
 }

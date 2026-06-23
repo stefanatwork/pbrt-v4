@@ -12,6 +12,15 @@
 #include <pbrt/util/spectrum.h>
 #include <pbrt/wavefront/integrator.h>
 
+// In SYCL builds, promote all PBRT_CPU_GPU function definitions in this TU to
+// SYCL_EXTERNAL device functions, making them callable from SYCL kernels in other TUs.
+// Must come after all #includes so lambda syntax ([=] PBRT_CPU_GPU(..)) in headers
+// is unaffected.
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(PBRT_SYCL_KERNELS_ENABLED)
+#undef PBRT_CPU_GPU
+#define PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
+#endif
+
 namespace pbrt {
 
 // WavefrontPathIntegrator Subsurface Scattering Methods

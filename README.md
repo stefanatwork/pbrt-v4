@@ -220,8 +220,9 @@ rendering progress.
 
 The GPU backend can be selected with `--gpu-backend`. Available values are:
 * `optix` (default): current production GPU path.
-* `sycl`: experimental phase-1 scaffold for wavefront SYCL support. It is
-  wired into backend selection but intersection kernels are not yet ported.
+* `sycl`: experimental wavefront SYCL integration path. It is currently a
+  fallback mode while integration is in progress; wavefront queue kernels and
+  intersections currently execute through CPU code paths.
 
 The imgtool program that is built as part of pbrt provides support for the
 OptiX denoiser in the GPU build.  The denoiser is capable of operating on

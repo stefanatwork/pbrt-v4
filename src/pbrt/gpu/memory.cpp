@@ -4,7 +4,9 @@
 
 #include <pbrt/gpu/memory.h>
 
+#include <pbrt/gpu/sycl/memory.h>
 #include <pbrt/gpu/util.h>
+#include <pbrt/options.h>
 #include <pbrt/util/check.h>
 #include <pbrt/util/log.h>
 
@@ -78,5 +80,13 @@ void CUDATrackedMemoryResource::PrefetchToGPU() const {
 }
 
 CUDATrackedMemoryResource CUDATrackedMemoryResource::singleton;
+
+pstd::pmr::memory_resource *GPUTrackedMemoryResource() {
+    CHECK(Options && Options->useGPU);
+    if (Options->gpuBackend == GPUBackend::OptiX)
+        return &CUDATrackedMemoryResource::singleton;
+    CHECK_EQ(Options->gpuBackend, GPUBackend::SYCL);
+    return &SYCLTrackedMemoryResource::singleton;
+}
 
 }  // namespace pbrt

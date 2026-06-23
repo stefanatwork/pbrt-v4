@@ -12,6 +12,9 @@
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/memory.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/memory.h>
+#endif
 #include <pbrt/paramdict.h>
 #include <pbrt/samplers.h>
 #include <pbrt/shapes.h>
@@ -31,6 +34,15 @@
 
 #include <algorithm>
 #include <mutex>
+
+// In SYCL builds, promote all PBRT_CPU_GPU function definitions in this TU to
+// SYCL_EXTERNAL device functions, making them callable from SYCL kernels in other TUs.
+// Must come after all #includes so lambda syntax ([=] PBRT_CPU_GPU(..)) in headers
+// is unaffected.
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(PBRT_SYCL_KERNELS_ENABLED)
+#undef PBRT_CPU_GPU
+#define PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
+#endif
 
 namespace pbrt {
 
@@ -84,9 +96,11 @@ const DenselySampledSpectrum *LightBase::LookupSpectrum(Spectrum s) {
     mutex.lock();
     if (!spectrumCache)
         spectrumCache = new InternCache<DenselySampledSpectrum>(
-#ifdef PBRT_BUILD_GPU_RENDERER
-            Options->useGPU ? Allocator(&CUDATrackedMemoryResource::singleton) :
-#endif
+    #if defined(PBRT_BUILD_GPU_RENDERER)
+            Options->useGPU ? Allocator(GPUTrackedMemoryResource()) :
+    #elif defined(PBRT_BUILD_SYCL_BACKEND)
+            Options->useGPU ? Allocator(&SYCLTrackedMemoryResource::singleton) :
+    #endif
                             Allocator{});
     mutex.unlock();
 

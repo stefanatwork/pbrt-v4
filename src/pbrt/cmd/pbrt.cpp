@@ -5,9 +5,9 @@
 #include <pbrt/pbrt.h>
 
 #include <pbrt/cpu/render.h>
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
 #include <pbrt/gpu/memory.h>
-#endif  // PBRT_BUILD_GPU_RENDERER
+#endif  // PBRT_BUILD_GPU_RENDERER || PBRT_BUILD_SYCL_BACKEND
 #include <pbrt/options.h>
 #include <pbrt/parser.h>
 #include <pbrt/scene.h>
@@ -49,11 +49,11 @@ Rendering options:
                                 to display the image as it's being rendered.
   --force-diffuse               Convert all materials to be diffuse.)
   --fullscreen                  Render fullscreen. Only supported with --interactive.)"
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
             R"(
   --gpu                         Use the GPU for rendering. (Default: disabled)
   --gpu-backend <optix|sycl>    Select GPU backend. (Default: optix; sycl is phase-1 scaffold)
-  --gpu-device <index>          Use specified GPU for rendering.)"
+  --gpu-device <index>          Use specified GPU index for rendering.)"
 #endif
             R"(
   --help                        Print this help text.
@@ -102,7 +102,7 @@ Reformatting options:
     exit(msg.empty() ? 0 : 1);
 }
 
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
 static GPUBackend ParseGPUBackend(const std::string &name) {
     if (name == "optix")
         return GPUBackend::OptiX;
@@ -170,7 +170,7 @@ int main(int argc, char *argv[]) {
             }
             options.pixelMaterial = Point2i(p[0], p[1]);
         } else if (
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
             ParseArg(&iter, args.end(), "gpu", &options.useGPU, onError) ||
             ParseArg(&iter, args.end(), "gpu-backend", &gpuBackend, onError) ||
             ParseArg(&iter, args.end(), "gpu-device", &options.gpuDevice, onError) ||
@@ -250,7 +250,7 @@ int main(int argc, char *argv[]) {
     else
         ErrorExit("%s: unknown rendering coordinate system.", renderCoordSys);
 
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
     options.gpuBackend = ParseGPUBackend(gpuBackend);
 #endif
 

@@ -5,6 +5,7 @@
 #include <pbrt/cpu/embree.h>
 
 #include <pbrt/cpu/primitive.h>
+#include <pbrt/options.h>
 #include <pbrt/paramdict.h>
 #include <pbrt/shapes.h>
 #include <pbrt/util/error.h>
@@ -239,6 +240,24 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     }
 
     // Create Embree device
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
+        SYCLRuntimeAvailable() && SYCLIsInitialized()) {
+        auto &queue = GetSYCLQueue();
+        if (!rtcIsSYCLDeviceSupported(queue.get_device())) {
+            LOG_WARNING("Embree SYCL traversal is not supported by selected SYCL device; "
+                        "using CPU Embree traversal path.");
+            syclTraversalSupported = false;
+        } else {
+            device = rtcNewSYCLDevice(queue.get_context(), "");
+            if (device)
+                rtcSetDeviceSYCLDevice(device, queue.get_device());
+            else
+                syclTraversalSupported = false;
+        }
+    }
+#endif
+    if (!device)
     device = rtcNewDevice(nullptr);
     if (!device) {
         ErrorExit("Failed to create Embree device");
@@ -254,6 +273,12 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
 
     // Add primitives to scene, using native Embree geometries where possible
     geometries.reserve(prims.size());
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    syclFeatureMask = RTC_FEATURE_FLAG_NONE;
+    bool usingSYCLEmbreeDevice =
+        Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
+        SYCLRuntimeAvailable() && SYCLIsInitialized();
+#endif
 
     auto createNonInstancedGeometry = [&](GeometryData &geom) {
         RTCGeometry rtcGeom = nullptr;
@@ -298,9 +323,17 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             indices[2] = 2;
 
             rtcSetGeometryUserData(rtcGeom, (void *)&geom);
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+            if (!usingSYCLEmbreeDevice)
+                rtcSetGeometryOccludedFilterFunction(rtcGeom, TriangleOccludedFilterFunc);
+#else
             rtcSetGeometryOccludedFilterFunction(rtcGeom, TriangleOccludedFilterFunc);
+#endif
 
             geom.nativeTriangle = true;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+            syclFeatureMask = RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_TRIANGLE);
+#endif
         } else if (curve) {
             RTCGeometryType curveType = RTC_GEOMETRY_TYPE_ROUND_BEZIER_CURVE;
             switch (curve->GetType()) {
@@ -308,12 +341,24 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 // pbrt "cylinder" curves use a flat curve intersection and only
                 // apply a cylindrical normal model for shading.
                 curveType = RTC_GEOMETRY_TYPE_FLAT_BEZIER_CURVE;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+                syclFeatureMask =
+                    RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_FLAT_BEZIER_CURVE);
+#endif
                 break;
             case CurveType::Flat:
                 curveType = RTC_GEOMETRY_TYPE_FLAT_BEZIER_CURVE;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+                syclFeatureMask =
+                    RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_FLAT_BEZIER_CURVE);
+#endif
                 break;
             case CurveType::Ribbon:
                 curveType = RTC_GEOMETRY_TYPE_NORMAL_ORIENTED_BEZIER_CURVE;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+                syclFeatureMask = RTCFeatureFlags(
+                    syclFeatureMask | RTC_FEATURE_FLAG_NORMAL_ORIENTED_BEZIER_CURVE);
+#endif
                 break;
             default:
                 ErrorExit("Unhandled curve type");
@@ -361,6 +406,9 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             if (!rtcGeom) {
                 ErrorExit("Failed to create Embree user geometry");
             }
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+            syclTraversalSupported = false;
+#endif
 
             rtcSetGeometryUserPrimitiveCount(rtcGeom, 1);
             rtcSetGeometryUserData(rtcGeom, (void *)&geom);
@@ -409,6 +457,9 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             rtcGeom = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_INSTANCE);
             if (!rtcGeom)
                 ErrorExit("Failed to create Embree instance geometry");
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+            syclFeatureMask = RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_INSTANCE);
+#endif
             rtcSetGeometryInstancedScene(rtcGeom, childScene);
             const SquareMatrix<4> &m = tp->GetRenderFromPrimitive()->GetMatrix();
             float mColMajor[16] = {
@@ -428,6 +479,15 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     }
 
     rtcCommitScene(scene);
+
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
+        SYCLRuntimeAvailable() && SYCLIsInitialized()) {
+        auto &queue = GetSYCLQueue();
+        if (syclTraversalSupported)
+            syclTraversable = rtcGetSceneTraversable(scene);
+    }
+#endif
 }
 
 EmbreeAccelerationStructure::~EmbreeAccelerationStructure() {
@@ -556,5 +616,19 @@ bool EmbreeAggregate::IntersectP(const Ray &ray, Float tMax) const {
 
     return accelStructure->IntersectP(ray, tMax);
 }
+
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+bool EmbreeAggregate::HasSYCLGPUTraversal() const {
+    return accelStructure && accelStructure->HasSYCLGPUTraversal();
+}
+
+RTCTraversable EmbreeAggregate::GetSYCLTraversable() const {
+    return accelStructure ? accelStructure->GetSYCLTraversable() : nullptr;
+}
+
+RTCFeatureFlags EmbreeAggregate::GetSYCLFeatureMask() const {
+    return accelStructure ? accelStructure->GetSYCLFeatureMask() : RTC_FEATURE_FLAG_ALL;
+}
+#endif
 
 }  // namespace pbrt

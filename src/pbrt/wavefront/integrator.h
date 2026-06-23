@@ -16,6 +16,8 @@
 #include <pbrt/base/sampler.h>
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/util.h>
+#elif defined(PBRT_BUILD_SYCL_BACKEND)
+#include <pbrt/gpu/sycl/device.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
 #include <pbrt/options.h>
 #include <pbrt/util/parallel.h>
@@ -92,7 +94,9 @@ class WavefrontPathIntegrator {
     void ParallelFor(const char *description, int nItems, F &&func) {
         if (Options->useGPU)
 #ifdef PBRT_BUILD_GPU_RENDERER
-            GPUParallelFor(description, nItems, func);
+            BackendGPUParallelFor(description, nItems, func);
+#elif defined(PBRT_BUILD_SYCL_BACKEND)
+            SYCLParallelFor(description, nItems, std::forward<F>(func));
 #else
             LOG_FATAL("Options->useGPU was set without PBRT_BUILD_GPU_RENDERER enabled");
 #endif
@@ -104,7 +108,11 @@ class WavefrontPathIntegrator {
     void Do(const char *description, F &&func) {
         if (Options->useGPU)
 #ifdef PBRT_BUILD_GPU_RENDERER
-            GPUParallelFor(description, 1, [=] PBRT_GPU(int) mutable { func(); });
+            BackendGPUParallelFor(description, 1,
+                                 [=] PBRT_GPU(int) mutable { func(); });
+#elif defined(PBRT_BUILD_SYCL_BACKEND)
+            SYCLParallelFor(description, 1,
+                            [=](int) mutable { func(); });
 #else
             LOG_FATAL("Options->useGPU was set without PBRT_BUILD_GPU_RENDERER enabled");
 #endif

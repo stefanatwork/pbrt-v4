@@ -98,7 +98,7 @@ namespace pbrt {
 template <typename... Args>
 inline void Log(LogLevel level, const char *file, int line, const char *fmt,
                 Args &&...args) {
-#ifdef PBRT_IS_GPU_CODE
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
     Log(level, file, line, fmt);  // just the format string #yolo
 #else
     std::string s = StringPrintf(fmt, std::forward<Args>(args)...);
@@ -109,7 +109,7 @@ inline void Log(LogLevel level, const char *file, int line, const char *fmt,
 template <typename... Args>
 inline void LogFatal(LogLevel level, const char *file, int line, const char *fmt,
                      Args &&...args) {
-#ifdef PBRT_IS_GPU_CODE
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
     LogFatal(level, file, line, fmt);  // just the format string #yolo
 #else
     std::string s = StringPrintf(fmt, std::forward<Args>(args)...);

@@ -8,6 +8,9 @@
 #include <pbrt/pbrt.h>
 
 #include <pbrt/cpu/primitive.h>
+#ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/device.h>
+#endif
 #include <pbrt/util/parallel.h>
 
 #include <embree4/rtcore.h>
@@ -35,6 +38,13 @@ class EmbreeAccelerationStructure {
 
     pstd::optional<ShapeIntersection> Intersect(const Ray &ray, Float tMax) const;
     bool IntersectP(const Ray &ray, Float tMax) const;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    bool HasSYCLGPUTraversal() const {
+        return syclTraversable != nullptr && syclTraversalSupported;
+    }
+    RTCTraversable GetSYCLTraversable() const { return syclTraversable; }
+    RTCFeatureFlags GetSYCLFeatureMask() const { return syclFeatureMask; }
+#endif
 
   private:
     std::vector<GeometryData> geometries;
@@ -43,6 +53,11 @@ class EmbreeAccelerationStructure {
     std::unordered_map<unsigned int, size_t> geomIDToIndex;
     RTCDevice device = nullptr;
     RTCScene scene = nullptr;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    RTCTraversable syclTraversable = nullptr;
+    RTCFeatureFlags syclFeatureMask = RTC_FEATURE_FLAG_ALL;
+    bool syclTraversalSupported = true;
+#endif
 };
 
 // EmbreeAggregate Definition
@@ -58,6 +73,11 @@ class EmbreeAggregate {
     Bounds3f Bounds() const;
     pstd::optional<ShapeIntersection> Intersect(const Ray &ray, Float tMax) const;
     bool IntersectP(const Ray &ray, Float tMax) const;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    bool HasSYCLGPUTraversal() const;
+    RTCTraversable GetSYCLTraversable() const;
+    RTCFeatureFlags GetSYCLFeatureMask() const;
+#endif
 
   private:
     // EmbreeAggregate Private Members

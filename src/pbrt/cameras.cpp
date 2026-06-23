@@ -281,7 +281,7 @@ CameraBaseParameters::CameraBaseParameters(const CameraTransform &cameraTransfor
 }
 
 // OrthographicCamera Method Definitions
-PBRT_CPU_GPU pstd::optional<CameraRay> OrthographicCamera::GenerateRay(
+PBRT_CPU_GPU PBRT_SYCL_EXTERNAL pstd::optional<CameraRay> OrthographicCamera::GenerateRay(
     CameraSample sample, SampledWavelengths &lambda) const {
     // Compute raster and camera sample positions
     Point3f pFilm = Point3f(sample.pFilm.x, sample.pFilm.y, 0);
@@ -401,29 +401,9 @@ OrthographicCamera *OrthographicCamera::Create(const ParameterDictionary &parame
 }
 
 // PerspectiveCamera Method Definitions
-PBRT_CPU_GPU pstd::optional<CameraRay> PerspectiveCamera::GenerateRay(
+PBRT_CPU_GPU PBRT_SYCL_EXTERNAL pstd::optional<CameraRay> PerspectiveCamera::GenerateRay(
     CameraSample sample, SampledWavelengths &lambda) const {
-    // Compute raster and camera sample positions
-    Point3f pFilm = Point3f(sample.pFilm.x, sample.pFilm.y, 0);
-    Point3f pCamera = cameraFromRaster(pFilm);
-
-    Ray ray(Point3f(0, 0, 0), Normalize(Vector3f(pCamera)), SampleTime(sample.time),
-            medium);
-    // Modify ray for depth of field
-    if (lensRadius > 0) {
-        // Sample point on lens
-        Point2f pLens = lensRadius * SampleUniformDiskConcentric(sample.pLens);
-
-        // Compute point on plane of focus
-        Float ft = focalDistance / ray.d.z;
-        Point3f pFocus = ray(ft);
-
-        // Update ray for effect of lens
-        ray.o = Point3f(pLens.x, pLens.y, 0);
-        ray.d = Normalize(pFocus - ray.o);
-    }
-
-    return CameraRay{RenderFromCamera(ray)};
+    return GenerateRayInline(sample, lambda);
 }
 
 PBRT_CPU_GPU pstd::optional<CameraRayDifferential> PerspectiveCamera::GenerateRayDifferential(
@@ -607,8 +587,8 @@ PBRT_CPU_GPU pstd::optional<CameraWiSample> PerspectiveCamera::SampleWi(
 }
 
 // SphericalCamera Method Definitions
-PBRT_CPU_GPU pstd::optional<CameraRay> SphericalCamera::GenerateRay(CameraSample sample,
-                                                       SampledWavelengths &lambda) const {
+PBRT_CPU_GPU PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
+SphericalCamera::GenerateRay(CameraSample sample, SampledWavelengths &lambda) const {
     // Compute spherical camera ray direction
     Point2f uv(sample.pFilm.x / film.FullResolution().x,
                sample.pFilm.y / film.FullResolution().y);
@@ -916,8 +896,8 @@ PBRT_CPU_GPU pstd::optional<ExitPupilSample> RealisticCamera::SampleExitPupil(Po
     return ExitPupilSample{pPupil, pdf};
 }
 
-PBRT_CPU_GPU pstd::optional<CameraRay> RealisticCamera::GenerateRay(CameraSample sample,
-                                                       SampledWavelengths &lambda) const {
+PBRT_CPU_GPU PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
+RealisticCamera::GenerateRay(CameraSample sample, SampledWavelengths &lambda) const {
     // Find point on film, _pFilm_, corresponding to _sample.pFilm_
     Point2f s(sample.pFilm.x / film.FullResolution().x,
               sample.pFilm.y / film.FullResolution().y);

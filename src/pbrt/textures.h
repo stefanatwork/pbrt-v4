@@ -577,8 +577,8 @@ class FloatImageTexture : public ImageTextureBase {
                            alloc) {}
     PBRT_CPU_GPU
     Float Evaluate(TextureEvalContext ctx) const {
-#ifdef PBRT_IS_GPU_CODE
-        assert(!"Should not be called in GPU code");
+#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
+        assert(!"Should not be called in GPU/SYCL code");
         return 0;
 #else
         TexCoord2D c = mapping.Map(ctx);

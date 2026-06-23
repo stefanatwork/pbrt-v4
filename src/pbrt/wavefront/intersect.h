@@ -35,7 +35,10 @@ inline PBRT_CPU_GPU void RecordShadowRayResult(const ShadowRayWorkItem w,
         PBRT_DBG("Shadow ray was occluded\n");
         return;
     }
-    SampledSpectrum Ld = w.Ld / (w.r_u + w.r_l).Average();
+    Float misDenom = (w.r_u + w.r_l).Average();
+    if (!(misDenom > 0) || !IsFinite(misDenom))
+        return;
+    SampledSpectrum Ld = w.Ld / misDenom;
     PBRT_DBG("Unoccluded shadow ray. Final Ld %f %f %f %f "
              "(sr.Ld %f %f %f %f r_u %f %f %f %f r_l %f %f %f %f)\n",
              Ld[0], Ld[1], Ld[2], Ld[3], w.Ld[0], w.Ld[1], w.Ld[2], w.Ld[3], w.r_u[0],
@@ -211,7 +214,12 @@ inline PBRT_CPU_GPU void TraceTransmittance(ShadowRayWorkItem sr,
                     r_u *= T_maj * sigma_n / pr;
 
                     // Possibly terminate transmittance computation using Russian roulette
-                    SampledSpectrum Tr = T_ray / (r_l + r_u).Average();
+                    Float rrDenom = (r_l + r_u).Average();
+                    if (!(rrDenom > 0) || !IsFinite(rrDenom)) {
+                        T_ray = SampledSpectrum(0.f);
+                        return false;
+                    }
+                    SampledSpectrum Tr = T_ray / rrDenom;
                     if (Tr.MaxComponentValue() < 0.05f) {
                         Float q = 0.75f;
                         if (rng.Uniform<Float>() < q)
@@ -235,6 +243,10 @@ inline PBRT_CPU_GPU void TraceTransmittance(ShadowRayWorkItem sr,
 
                     return true;
                 });
+            if (!(T_maj[0] > 0) || !IsFinite(T_maj[0])) {
+                T_ray = SampledSpectrum(0.f);
+                break;
+            }
             T_ray *= T_maj / T_maj[0];
             r_l *= T_maj / T_maj[0];
             r_u *= T_maj / T_maj[0];
@@ -263,7 +275,10 @@ inline PBRT_CPU_GPU void TraceTransmittance(ShadowRayWorkItem sr,
     if (T_ray) {
         // FIXME/reconcile: this takes r_l as input while
         // e.g. VolPathIntegrator::SampleLd() does not...
-        Ld *= T_ray / (sr.r_u * r_u + sr.r_l * r_l).Average();
+        Float trDenom = (sr.r_u * r_u + sr.r_l * r_l).Average();
+        if (!(trDenom > 0) || !IsFinite(trDenom))
+            return;
+        Ld *= T_ray / trDenom;
 
         PBRT_DBG("Setting final Ld for shadow ray pixel index %d = as %f %f %f %f\n",
                  sr.pixelIndex, Ld[0], Ld[1], Ld[2], Ld[3]);

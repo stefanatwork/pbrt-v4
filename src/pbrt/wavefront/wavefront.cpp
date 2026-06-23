@@ -4,8 +4,13 @@
 
 #include <pbrt/wavefront/wavefront.h>
 
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/memory.h>
+#endif
+#ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/memory.h>
+#endif
 #endif  // PBRT_BUILD_GPU_RENDERER
 #include <pbrt/wavefront/integrator.h>
 
@@ -14,27 +19,43 @@ namespace pbrt {
 void RenderWavefront(BasicScene &scene) {
     WavefrontPathIntegrator *integrator = nullptr;
 
-#ifdef PBRT_BUILD_GPU_RENDERER
+#if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
     if (Options->useGPU) {
-#ifdef PBRT_IS_WINDOWS
-        // NOTE: on Windows, where only basic unified memory is supported, the
-        // WavefrontPathIntegrator itself is *not* allocated using the unified
-        // memory allocator so that the CPU can access the values of its
-        // members (e.g. maxDepth) concurrently while the GPU is rendering.  In
-        // turn, the lambda capture for GPU kernels has to capture *this by
-        // value (see the definition of PBRT_CPU_GPU_LAMBDA in pbrt/pbrt.h.).
-        integrator =
-            new WavefrontPathIntegrator(&CUDATrackedMemoryResource::singleton, scene);
+        if (Options->gpuBackend == GPUBackend::SYCL) {
+            pstd::pmr::memory_resource *memoryResource = nullptr;
+#ifdef PBRT_BUILD_GPU_RENDERER
+            memoryResource = GPUTrackedMemoryResource();
 #else
-        // With more capable unified memory, the WavefrontPathIntegrator can live in
-        // unified memory.  Some cudaMemAdvise calls, to come shortly, let us
-        // have fast read-only access to it on the CPU.
-        Allocator alloc(&CUDATrackedMemoryResource::singleton);
-        integrator = alloc.new_object<WavefrontPathIntegrator>(
-            &CUDATrackedMemoryResource::singleton, scene);
+            memoryResource = &SYCLTrackedMemoryResource::singleton;
 #endif
+            Allocator alloc(memoryResource);
+            integrator = alloc.new_object<WavefrontPathIntegrator>(memoryResource, scene);
+        } else {
+#ifdef PBRT_BUILD_GPU_RENDERER
+            CHECK_EQ(Options->gpuBackend, GPUBackend::OptiX);
+#ifdef PBRT_IS_WINDOWS
+            // NOTE: on Windows, where only basic unified memory is supported, the
+            // WavefrontPathIntegrator itself is *not* allocated using the unified
+            // memory allocator so that the CPU can access the values of its
+            // members (e.g. maxDepth) concurrently while the GPU is rendering.  In
+            // turn, the lambda capture for GPU kernels has to capture *this by
+            // value (see the definition of PBRT_CPU_GPU_LAMBDA in pbrt/pbrt.h.).
+            integrator =
+                new WavefrontPathIntegrator(&CUDATrackedMemoryResource::singleton, scene);
+#else
+            // With more capable unified memory, the WavefrontPathIntegrator can live in
+            // unified memory.  Some cudaMemAdvise calls, to come shortly, let us
+            // have fast read-only access to it on the CPU.
+            Allocator alloc(&CUDATrackedMemoryResource::singleton);
+            integrator = alloc.new_object<WavefrontPathIntegrator>(
+                &CUDATrackedMemoryResource::singleton, scene);
+#endif
+#else
+            LOG_FATAL("OptiX backend requested but this build does not include CUDA/OptiX.");
+#endif
+        }
     } else
-#endif  // PBRT_BUILD_GPU_RENDERER
+#endif  // PBRT_BUILD_GPU_RENDERER || PBRT_BUILD_SYCL_BACKEND
         integrator =
             new WavefrontPathIntegrator(pstd::pmr::get_default_resource(), scene);
 
@@ -46,7 +67,7 @@ void RenderWavefront(BasicScene &scene) {
 
     if (Options->printStatistics) {
 #ifdef PBRT_BUILD_GPU_RENDERER
-        if (Options->useGPU)
+        if (UsingOptiXGPUBackend())
             ReportKernelStats();
 #endif  // PBRT_BUILD_GPU_RENDERER
 
@@ -55,7 +76,7 @@ void RenderWavefront(BasicScene &scene) {
     }
 
 #ifdef PBRT_BUILD_GPU_RENDERER
-    if (Options->useGPU) {
+    if (UsingOptiXGPUBackend()) {
         std::vector<GPULogItem> logs = ReadGPULogs();
         for (const auto &item : logs)
             Log(item.level, item.file, item.line, item.message);

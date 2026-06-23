@@ -11,6 +11,8 @@
 #include <pbrt/util/log.h>
 #include <pbrt/util/parallel.h>
 #include <pbrt/util/progressreporter.h>
+#include <pbrt/options.h>
+#include <pbrt/gpu/sycl/device.h>
 
 #include <map>
 #include <typeindex>
@@ -127,6 +129,19 @@ void GPUMemset(void *ptr, int byte, size_t bytes);
 
 void GPURegisterThread(const char *name);
 void GPUNameStream(cudaStream_t stream, const char *name);
+
+template <typename F>
+inline void BackendGPUParallelFor(const char *description, int nItems, F func) {
+    if (UsingOptiXGPUBackend()) {
+        GPUParallelFor(description, nItems, func);
+        return;
+    }
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+        SYCLParallelFor(description, nItems, func);
+        return;
+    }
+    pbrt::ParallelFor(0, nItems, func);
+}
 
 }  // namespace pbrt
 

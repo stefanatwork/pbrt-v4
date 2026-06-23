@@ -51,6 +51,8 @@ class CUDATrackedMemoryResource : public CUDAMemoryResource {
     std::unordered_map<void *, size_t> allocations;
 };
 
+pstd::pmr::memory_resource *GPUTrackedMemoryResource();
+
 #endif
 
 }  // namespace pbrt

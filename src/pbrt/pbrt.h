@@ -39,6 +39,29 @@
 #define PBRT_GPU
 #endif
 
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+#if defined(__DPCPP_SYCL_EXTERNAL)
+#define PBRT_SYCL_EXTERNAL __DPCPP_SYCL_EXTERNAL
+#elif defined(__has_attribute)
+#if __has_attribute(sycl_device)
+#define PBRT_SYCL_EXTERNAL __attribute__((sycl_device))
+#else
+#define PBRT_SYCL_EXTERNAL
+#endif
+#else
+#define PBRT_SYCL_EXTERNAL
+#endif
+#else
+#define PBRT_SYCL_EXTERNAL
+#endif
+
+// PBRT_SYCL_DEVICE_FUNCTION: apply to non-inline function declarations (in headers)
+// AND definitions (in .cpp files) that must be callable from SYCL device kernels in
+// other translation units. This is the SYCL equivalent of CUDA's cross-TU __device__
+// with -rdc. Unlike PBRT_CPU_GPU, it is never used in lambda-qualifier position, so
+// it is safe to define as SYCL_EXTERNAL without breaking CUDA-style lambda syntax.
+#define PBRT_SYCL_DEVICE_FUNCTION PBRT_SYCL_EXTERNAL
+
 #ifdef PBRT_IS_WINDOWS
 #define PBRT_CPU_GPU_LAMBDA(...) [ =, *this ] PBRT_CPU_GPU(__VA_ARGS__) mutable
 #else

@@ -1221,11 +1221,11 @@ PBRT_CPU_GPU inline Interval SumSquares(Interval i, Args... args) {
     return Interval(std::max<Float>(0, ss.LowerBound()), ss.UpperBound());
 }
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Vector3f EqualAreaSquareToSphere(Point2f p);
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Point2f EqualAreaSphereToSquare(Vector3f v);
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Point2f WrapEqualAreaSquare(Point2f p);
 
 // Spline Interpolation Declarations

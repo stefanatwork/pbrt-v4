@@ -302,7 +302,6 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
 
 // WavefrontPathIntegrator Method Definitions
 Float WavefrontPathIntegrator::Render() {
-    auto *statsPtr = stats;
     auto *mediumSampleQueuePtr = mediumSampleQueue;
     auto *mediumScatterQueuePtr = mediumScatterQueue;
     auto *escapedRayQueuePtr = escapedRayQueue;
@@ -391,9 +390,8 @@ Float WavefrontPathIntegrator::Render() {
                     cameraMotion =
                         renderFromCamera * gui->GetCameraTransform() * cameraFromRender;
                 GenerateCameraRays(y0, cameraMotion, sampleIndex);
-                Do(
-                   "Update camera ray stats",
-                   PBRT_CPU_GPU_LAMBDA() { statsPtr->cameraRays += cameraRayQueue->Size(); });
+                // Stats update is host-only (std::atomic not usable in SYCL device code).
+                stats->cameraRays += cameraRayQueue->Size();
 
                 // Trace rays and estimate radiance up to maximum ray depth
                 for (int wavefrontDepth = 0; true; ++wavefrontDepth) {
@@ -431,12 +429,9 @@ Float WavefrontPathIntegrator::Render() {
                                                 mediumSampleQueue, NextRayQueue(wavefrontDepth));
 
                     if (wavefrontDepth > 0) {
-                        // As above, with the indexing...
-                        RayQueue *statsQueue = CurrentRayQueue(wavefrontDepth);
-                        Do(
-                           "Update indirect ray stats", PBRT_CPU_GPU_LAMBDA() {
-                              statsPtr->indirectRays[wavefrontDepth] += statsQueue->Size();
-                           });
+                        // Stats update is host-only (std::atomic not usable in device code).
+                        stats->indirectRays[wavefrontDepth] +=
+                            CurrentRayQueue(wavefrontDepth)->Size();
                     }
 
                     SampleMediumInteraction(wavefrontDepth);
@@ -647,12 +642,11 @@ void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
         aggregate->IntersectShadowTr(maxQueueSize, shadowRayQueue, &pixelSampleState);
     else
         aggregate->IntersectShadow(maxQueueSize, shadowRayQueue, &pixelSampleState);
-    // Reset shadow ray queue
-    auto *statsPtr = stats;
+    // Stats update is host-only (std::atomic not usable in SYCL device code).
+    stats->shadowRays[wavefrontDepth] += shadowRayQueue->Size();
     auto *shadowRayQueuePtr = shadowRayQueue;
     Do(
         "Reset shadowRayQueue", PBRT_CPU_GPU_LAMBDA() {
-            statsPtr->shadowRays[wavefrontDepth] += shadowRayQueuePtr->Size();
             shadowRayQueuePtr->Reset();
         });
 }
