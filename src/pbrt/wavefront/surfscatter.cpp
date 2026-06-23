@@ -64,20 +64,19 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
         "%s + BxDF eval (%s tex)", ConcreteMaterial::Name(),
         std::is_same_v<TextureEvaluator, BasicTextureEvaluator> ? "Basic" : "Universal");
 
-    auto cameraLocal = camera;
+    const Camera *cameraPtr = &camera;
     int samplesPerPixelLocal = samplesPerPixel;
     auto *pixelSampleStatePtr = &pixelSampleState;
     bool regularizeLocal = regularize;
     bool initializeVisibleSurfaceLocal = initializeVisibleSurface;
     auto *bssrdfEvalQueuePtr = bssrdfEvalQueue;
     bool haveMediaLocal = haveMedia;
-    LightSampler lightSamplerLocal = lightSampler;
+    const LightSampler *lightSamplerPtr = &lightSampler;
     auto *shadowRayQueuePtr = shadowRayQueue;
     RayQueue *nextRayQueue = NextRayQueue(wavefrontDepth);
     auto queue = evalQueue->Get<MaterialEvalWorkItem<ConcreteMaterial>>();
-    ForAllQueued(
-        desc.c_str(), queue, maxQueueSize,
-        PBRT_CPU_GPU_LAMBDA(const MaterialEvalWorkItem<ConcreteMaterial> w) {
+    auto evalOne = [=](int index) {
+            const MaterialEvalWorkItem<ConcreteMaterial> w = (*queue)[index];
             // Evaluate material and BSDF for ray intersection
             TextureEvaluator texEval;
             // Compute differentials for position and $(u,v)$ at intersection point
@@ -86,8 +85,8 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
             if (!GetOptions().disableTextureFiltering) {
                 Point3f pc = movingFromCamera.ApplyInverse(Point3f(w.pi));
                 Normal3f nc = movingFromCamera.ApplyInverse(w.n);
-                cameraLocal.Approximate_dp_dxy(pc, nc, w.time, samplesPerPixelLocal, &dpdx,
-                                               &dpdy);
+                cameraPtr->Approximate_dp_dxy(pc, nc, w.time, samplesPerPixelLocal, &dpdx,
+                                              &dpdy);
                 Vector3f dpdu = w.dpdu, dpdv = w.dpdv;
                 // Estimate screen-space change in $(u,v)$
                 // Compute $\transpose{\XFORM{A}} \XFORM{A}$ and its determinant
@@ -279,7 +278,7 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
                 else if (IsTransmissive(flags) && IsReflective(flags))
                     ctx.pi = OffsetRayOrigin(ctx.pi, w.n, -wo);
                 pstd::optional<SampledLight> sampledLight =
-                    lightSamplerLocal.Sample(ctx, raySamples.direct.uc);
+                    lightSamplerPtr->Sample(ctx, raySamples.direct.uc);
                 if (!sampledLight)
                     return;
                 Light light = sampledLight->light;
@@ -334,7 +333,11 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
                          SafeDiv(Ld, r_u)[1], SafeDiv(Ld, r_u)[2],
                          SafeDiv(Ld, r_u)[3]);
             }
-        });
+    };
+    if (Options->useGPU)
+        SYCLParallelFor(desc.c_str(), queue->Size(), evalOne);
+    else
+        pbrt::ParallelFor(0, queue->Size(), evalOne);
 }
 
 }  // namespace pbrt

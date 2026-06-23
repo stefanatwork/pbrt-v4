@@ -24,6 +24,13 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
         return;
 
     RayQueue *nextRayQueue = NextRayQueue(wavefrontDepth);
+    auto *pixelSampleStatePtr = &pixelSampleState;
+    int maxDepthLocal = maxDepth;
+    auto *mediumScatterQueuePtr = mediumScatterQueue;
+    auto *escapedRayQueuePtr = escapedRayQueue;
+    auto *hitAreaLightQueuePtr = hitAreaLightQueue;
+    auto *basicEvalMaterialQueuePtr = basicEvalMaterialQueue;
+    auto *universalEvalMaterialQueuePtr = universalEvalMaterialQueue;
     ForAllQueued(
         "Sample medium interaction", mediumSampleQueue, maxQueueSize,
         PBRT_CPU_GPU_LAMBDA(MediumSampleWorkItem w) {
@@ -54,7 +61,7 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
             // transmission function based on the majorant.
             bool scattered = false;
 
-            RaySamples raySamples = pixelSampleState.samples[w.pixelIndex];
+            RaySamples raySamples = pixelSampleStatePtr->samples[w.pixelIndex];
             Float uDist = rng.Uniform<Float>();
             Float uMode = rng.Uniform<Float>();
 
@@ -72,7 +79,7 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                     // Add emission, if present.  Always do this and scale
                     // by sigma_a/sigma_maj rather than only doing it
                     // (without scaling) at absorption events.
-                    if (w.depth < maxDepth && mp.Le) {
+                    if (w.depth < maxDepthLocal && mp.Le) {
                         Float pr = sigma_maj[0] * T_maj[0];
                         SampledSpectrum r_e = r_u * sigma_maj * T_maj / pr;
 
@@ -109,7 +116,7 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                         auto enqueue = [=](auto ptr) {
                             using PhaseFunction = typename std::remove_const_t<
                                 std::remove_reference_t<decltype(*ptr)>>;
-                            mediumScatterQueue->Push(MediumScatterWorkItem<PhaseFunction>{
+                            mediumScatterQueuePtr->Push(MediumScatterWorkItem<PhaseFunction>{
                                 p, w.depth, lambda, beta, r_u, ptr, -ray.d, ray.time,
                                 w.etaScale, ray.medium, w.pixelIndex});
                         };
@@ -152,25 +159,25 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
 
             // Add any emission found to its pixel sample's L value.
             if (L) {
-                SampledSpectrum Lp = pixelSampleState.L[w.pixelIndex];
-                pixelSampleState.L[w.pixelIndex] = Lp + L;
+                SampledSpectrum Lp = pixelSampleStatePtr->L[w.pixelIndex];
+                pixelSampleStatePtr->L[w.pixelIndex] = Lp + L;
                 PBRT_DBG("Added emitted radiance %f %f %f %f at pixel index %d\n", L[0],
                          L[1], L[2], L[3], w.pixelIndex);
             }
 
             // There's no more work to do if there was a scattering event in
             // the medium.
-            if (scattered || !beta || !r_u || w.depth == maxDepth)
+            if (scattered || !beta || !r_u || w.depth == maxDepthLocal)
                 return;
 
             // Otherwise, enqueue bump and medium stuff...
             // FIXME: this is all basically duplicate code w/optix.cu
             if (w.tMax == Infinity) {
                 // no intersection
-                if (escapedRayQueue) {
+                if (escapedRayQueuePtr) {
                     PBRT_DBG("Adding ray to escapedRayQueue pixel index %d depth %d\n",
                              w.pixelIndex, w.depth);
-                    escapedRayQueue->Push(EscapedRayWorkItem{
+                    escapedRayQueuePtr->Push(EscapedRayWorkItem{
                         ray.o, ray.d, w.depth, lambda, w.pixelIndex, beta,
                         (int)w.specularBounce, r_u, r_l, w.prevIntrCtx});
                 }
@@ -204,7 +211,7 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                     "Ray hit an area light: adding to hitAreaLightQueue pixel index %d "
                     "depth %d\n",
                     w.pixelIndex, w.depth);
-                hitAreaLightQueue->Push(HitAreaLightWorkItem{
+                hitAreaLightQueuePtr->Push(HitAreaLightWorkItem{
                     w.areaLight, Point3f(w.pi), w.n, w.uv, -ray.d, lambda, w.depth, beta,
                     r_u, r_l, w.prevIntrCtx, w.specularBounce, w.pixelIndex});
             }
@@ -215,8 +222,8 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                 (material.CanEvaluateTextures(BasicTextureEvaluator()) &&
                  (!displacement ||
                   BasicTextureEvaluator().CanEvaluate({displacement}, {})))
-                    ? basicEvalMaterialQueue
-                    : universalEvalMaterialQueue;
+                    ? basicEvalMaterialQueuePtr
+                    : universalEvalMaterialQueuePtr;
 
             PBRT_DBG("Enqueuing for material eval, mtl tag %d", material.Tag());
 
@@ -258,8 +265,11 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
 
 template <typename ConcretePhaseFunction>
 void WavefrontPathIntegrator::SampleMediumScattering(int wavefrontDepth) {
-    RayQueue *currentRayQueue = CurrentRayQueue(wavefrontDepth);
+    (void)CurrentRayQueue(wavefrontDepth);
     RayQueue *nextRayQueue = NextRayQueue(wavefrontDepth);
+    auto *pixelSampleStatePtr = &pixelSampleState;
+    const LightSampler *lightSamplerPtr = &lightSampler;
+    auto *shadowRayQueuePtr = shadowRayQueue;
 
     std::string desc =
         std::string("Sample direct/indirect - ") + ConcretePhaseFunction::Name();
@@ -268,14 +278,14 @@ void WavefrontPathIntegrator::SampleMediumScattering(int wavefrontDepth) {
         mediumScatterQueue->Get<MediumScatterWorkItem<ConcretePhaseFunction>>(),
         maxQueueSize,
         PBRT_CPU_GPU_LAMBDA(const MediumScatterWorkItem<ConcretePhaseFunction> w) {
-            RaySamples raySamples = pixelSampleState.samples[w.pixelIndex];
+            RaySamples raySamples = pixelSampleStatePtr->samples[w.pixelIndex];
             Vector3f wo = w.wo;
 
             // Sample direct lighting at medium scattering event.  First,
             // choose a light source.
             LightSampleContext ctx(Point3fi(w.p), Normal3f(0, 0, 0), Normal3f(0, 0, 0));
             pstd::optional<SampledLight> sampledLight =
-                lightSampler.Sample(ctx, raySamples.direct.uc);
+                lightSamplerPtr->Sample(ctx, raySamples.direct.uc);
 
             if (sampledLight) {
                 Light light = sampledLight->light;
@@ -300,9 +310,9 @@ void WavefrontPathIntegrator::SampleMediumScattering(int wavefrontDepth) {
                     Ray ray(w.p, ls->pLight.p() - w.p, w.time, w.medium);
 
                     // Enqueue shadow ray
-                    shadowRayQueue->Push(ShadowRayWorkItem{ray, 1 - ShadowEpsilon,
-                                                           w.lambda, Ld, r_u, r_l,
-                                                           w.pixelIndex});
+                    shadowRayQueuePtr->Push(ShadowRayWorkItem{ray, 1 - ShadowEpsilon,
+                                                              w.lambda, Ld, r_u, r_l,
+                                                              w.pixelIndex});
 
                     PBRT_DBG("Enqueued medium shadow ray depth %d "
                              "Ld %f %f %f %f r_u %f %f %f %f "
