@@ -2,6 +2,18 @@
 
 cmake_minimum_required (VERSION 3.12)
 
+set (PBRT_ONEAPI_COMPILER_HINTS
+  /opt/intel/oneapi/compiler/latest/bin
+  /opt/intel/oneapi/compiler/2026.0/bin)
+find_program (PBRT_SYCL_CXX_COMPILER NAMES icpx dpcpp HINTS ${PBRT_ONEAPI_COMPILER_HINTS})
+find_program (PBRT_SYCL_C_COMPILER NAMES icx HINTS ${PBRT_ONEAPI_COMPILER_HINTS})
+if (NOT PBRT_SYCL_CXX_COMPILER OR NOT PBRT_SYCL_C_COMPILER)
+  message (FATAL_ERROR
+    "SYCL compiler toolchain not found. Expected Intel oneAPI compilers: icpx and icx.")
+endif ()
+set (CMAKE_CXX_COMPILER "${PBRT_SYCL_CXX_COMPILER}" CACHE STRING "C++ compiler" FORCE)
+set (CMAKE_C_COMPILER "${PBRT_SYCL_C_COMPILER}" CACHE STRING "C compiler" FORCE)
+
 project (PBRT-V4 LANGUAGES CXX C)
 
 set (CMAKE_CXX_STANDARD 17)
@@ -101,6 +113,13 @@ if (PBRT_DBG_LOGGING)
 endif ()
 if (PBRT_BUILD_SYCL_BACKEND)
   list (APPEND PBRT_DEFINITIONS "PBRT_BUILD_SYCL_BACKEND")
+  include (CheckCXXCompilerFlag)
+  check_cxx_compiler_flag ("-fsycl" PBRT_COMPILER_SUPPORTS_FSYCL)
+  if (NOT PBRT_COMPILER_SUPPORTS_FSYCL)
+    message (FATAL_ERROR
+      "PBRT_BUILD_SYCL_BACKEND=ON requires a SYCL-capable compiler with -fsycl support.")
+  endif ()
+  set (PBRT_SYCL_LINK_OPTIONS "-fsycl")
 endif ()
 
 #######################################
@@ -648,6 +667,21 @@ SET (PBRT_WAVEFRONT_SOURCE_HEADERS
   src/pbrt/wavefront/workqueue.h
 )
 
+set (PBRT_SYCL_SOURCE)
+set (PBRT_SYCL_SOURCE_HEADERS)
+if (PBRT_BUILD_SYCL_BACKEND)
+  set (PBRT_SYCL_SOURCE
+    src/pbrt/gpu/sycl/aggregate.cpp
+    src/pbrt/gpu/sycl/device.cpp
+    src/pbrt/gpu/sycl/memory.cpp
+  )
+  set (PBRT_SYCL_SOURCE_HEADERS
+    src/pbrt/gpu/sycl/aggregate.h
+    src/pbrt/gpu/sycl/device.h
+    src/pbrt/gpu/sycl/memory.h
+  )
+endif ()
+
 SET (PBRT_UTIL_SOURCE
   src/pbrt/util/args.cpp
   src/pbrt/util/bluenoise.cpp
@@ -745,7 +779,6 @@ if (PBRT_CUDA_ENABLED)
     src/pbrt/gpu/optix/aggregate.cpp
     src/pbrt/gpu/optix/denoiser.cpp
     src/pbrt/gpu/optix/scaler.cpp
-    src/pbrt/gpu/sycl/aggregate.cpp
     src/pbrt/gpu/memory.cpp
     src/pbrt/gpu/util.cpp
   )
@@ -754,7 +787,6 @@ if (PBRT_CUDA_ENABLED)
     src/pbrt/gpu/cudagl.h
     src/pbrt/gpu/optix/denoiser.h
     src/pbrt/gpu/optix/scaler.h
-    src/pbrt/gpu/sycl/aggregate.h
     src/pbrt/gpu/memory.h
     src/pbrt/gpu/optix/optix.h
     src/pbrt/gpu/util.h
@@ -837,6 +869,10 @@ if (PBRT_CUDA_ENABLED)
   source_group ("Source Files/gpu" FILES ${PBRT_GPU_SOURCE})
   source_group ("Header Files/gpu" FILES ${PBRT_GPU_SOURCE_HEADERS})
 endif ()
+if (PBRT_BUILD_SYCL_BACKEND)
+  source_group ("Source Files/gpu/sycl" FILES ${PBRT_SYCL_SOURCE})
+  source_group ("Header Files/gpu/sycl" FILES ${PBRT_SYCL_SOURCE_HEADERS})
+endif ()
 
 ###########################################################################
 # pbrt libraries and executables
@@ -886,6 +922,8 @@ add_library (pbrt_lib STATIC
   ${PBRT_UTIL_SOURCE_HEADERS}
   ${PBRT_WAVEFRONT_SOURCE}
   ${PBRT_WAVEFRONT_SOURCE_HEADERS}
+  ${PBRT_SYCL_SOURCE}
+  ${PBRT_SYCL_SOURCE_HEADERS}
   ${PBRT_GPU_SOURCE}
   ${PBRT_GPU_SOURCE_HEADERS}
 
@@ -896,6 +934,27 @@ add_library (pbrt_lib STATIC
 add_library (pbrt::pbrt_lib ALIAS pbrt_lib)
 
 add_dependencies (pbrt_lib pbrt_soa_generated)
+
+if (PBRT_BUILD_SYCL_BACKEND)
+  set_source_files_properties (
+    src/pbrt/gpu/sycl/aggregate.cpp
+    src/pbrt/gpu/sycl/device.cpp
+    src/pbrt/gpu/sycl/memory.cpp
+    src/pbrt/wavefront/camera.cpp
+    src/pbrt/wavefront/film.cpp
+    src/pbrt/wavefront/samples.cpp
+    src/pbrt/util/primes.cpp
+    src/pbrt/util/sobolmatrices.cpp
+    PROPERTIES
+    COMPILE_OPTIONS "-fsycl;-fsycl-device-code-split=per_kernel")
+  set_source_files_properties (
+    src/pbrt/wavefront/camera.cpp
+    src/pbrt/wavefront/film.cpp
+    src/pbrt/wavefront/samples.cpp
+    src/pbrt/gpu/sycl/aggregate.cpp
+    PROPERTIES
+    COMPILE_DEFINITIONS "PBRT_SYCL_KERNELS_ENABLED")
+endif ()
 
 target_compile_definitions (pbrt_lib PRIVATE ${PBRT_DEFINITIONS})
 
@@ -1011,6 +1070,9 @@ target_compile_definitions (pbrt_exe PRIVATE ${PBRT_DEFINITIONS})
 target_compile_options (pbrt_exe PRIVATE ${PBRT_CXX_FLAGS})
 target_include_directories (pbrt_exe PRIVATE src src/ext)
 target_link_libraries (pbrt_exe PRIVATE ${ALL_PBRT_LIBS} pbrt_opt pbrt_warnings)
+if (PBRT_BUILD_SYCL_BACKEND)
+  target_link_options (pbrt_exe PRIVATE ${PBRT_SYCL_LINK_OPTIONS})
+endif ()
 
 set_target_properties (pbrt_exe PROPERTIES OUTPUT_NAME pbrt)
 
@@ -1031,6 +1093,9 @@ target_compile_definitions (imgtool PRIVATE ${PBRT_DEFINITIONS})
 target_compile_options (imgtool PRIVATE ${PBRT_CXX_FLAGS})
 target_include_directories (imgtool PRIVATE src src/ext ${FLIP_INCLUDE})
 target_link_libraries (imgtool PRIVATE ${ALL_PBRT_LIBS} pbrt_opt pbrt_warnings sky_lib flip_lib)
+if (PBRT_BUILD_SYCL_BACKEND)
+  target_link_options (imgtool PRIVATE ${PBRT_SYCL_LINK_OPTIONS})
+endif ()
 
 add_sanitizers (imgtool)
 
@@ -1046,6 +1111,9 @@ target_compile_definitions (pspec PRIVATE ${PBRT_DEFINITIONS})
 target_compile_options (pspec PRIVATE ${PBRT_CXX_FLAGS})
 target_include_directories (pspec PRIVATE src src/ext)
 target_link_libraries (pspec PRIVATE ${ALL_PBRT_LIBS} pbrt_warnings)
+if (PBRT_BUILD_SYCL_BACKEND)
+  target_link_options (pspec PRIVATE ${PBRT_SYCL_LINK_OPTIONS})
+endif ()
 
 add_sanitizers (pspec)
 
@@ -1061,6 +1129,9 @@ target_compile_definitions (plytool PRIVATE ${PBRT_DEFINITIONS})
 target_compile_options (plytool PUBLIC ${PBRT_CXX_FLAGS})
 target_include_directories (plytool PUBLIC src src/ext)
 target_link_libraries (plytool PRIVATE ${ALL_PBRT_LIBS} pbrt_warnings pbrt_opt)
+if (PBRT_BUILD_SYCL_BACKEND)
+  target_link_options (plytool PRIVATE ${PBRT_SYCL_LINK_OPTIONS})
+endif ()
 
 set_target_properties (plytool PROPERTIES OUTPUT_NAME plytool)
 
@@ -1078,6 +1149,9 @@ target_compile_definitions (nanovdb2pbrt PRIVATE ${PBRT_DEFINITIONS})
 target_compile_options (nanovdb2pbrt PUBLIC ${PBRT_CXX_FLAGS})
 target_include_directories (nanovdb2pbrt PUBLIC src src/ext)
 target_link_libraries (nanovdb2pbrt PRIVATE ${ALL_PBRT_LIBS} pbrt_warnings pbrt_opt)
+if (PBRT_BUILD_SYCL_BACKEND)
+  target_link_options (nanovdb2pbrt PRIVATE ${PBRT_SYCL_LINK_OPTIONS})
+endif ()
 
 set_target_properties (nanovdb2pbrt PROPERTIES OUTPUT_NAME nanovdb2pbrt)
 
@@ -1149,6 +1223,9 @@ set (PBRT_TEST_SOURCE
 add_executable (pbrt_test src/pbrt/cmd/pbrt_test.cpp ${PBRT_TEST_SOURCE})
 
 target_link_libraries (pbrt_test PRIVATE ${ALL_PBRT_LIBS} pbrt_opt pbrt_warnings)
+if (PBRT_BUILD_SYCL_BACKEND)
+  target_link_options (pbrt_test PRIVATE ${PBRT_SYCL_LINK_OPTIONS})
+endif ()
 target_compile_definitions (pbrt_test PRIVATE ${PBRT_DEFINITIONS})
 target_include_directories (pbrt_test PRIVATE src src/ext ${DOUBLE_CONVERSION_INCLUDE})
 target_compile_options(pbrt_test PUBLIC ${PBRT_CXX_FLAGS})
