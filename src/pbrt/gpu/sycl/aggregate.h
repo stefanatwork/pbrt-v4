@@ -7,6 +7,7 @@
 
 #include <pbrt/pbrt.h>
 
+#include <pbrt/cpu/primitive.h>
 #include <pbrt/scene.h>
 #include <pbrt/wavefront/integrator.h>
 
@@ -16,8 +17,6 @@
 #include <vector>
 
 namespace pbrt {
-
-class CPUAggregate;
 
 class SyclAggregate : public WavefrontAggregate {
   public:
@@ -48,9 +47,7 @@ class SyclAggregate : public WavefrontAggregate {
                             SubsurfaceScatterQueue *subsurfaceScatterQueue) const;
 
   private:
-    [[noreturn]] static void KernelNotYetPorted(const char *kernelName);
-
-    std::unique_ptr<CPUAggregate> cpuBoundsAggregate;
+    Primitive aggregate;
     Bounds3f bounds;
 };
 

@@ -4,8 +4,24 @@
 
 #include <pbrt/gpu/sycl/aggregate.h>
 
+#include <pbrt/cpu/aggregates.h>
+#include <pbrt/cpu/embree.h>
+#include <pbrt/gpu/sycl/device.h>
+#include <pbrt/lights.h>
+#include <pbrt/materials.h>
+#include <pbrt/scene.h>
+#include <pbrt/textures.h>
+#include <pbrt/util/error.h>
+#include <pbrt/util/file.h>
 #include <pbrt/util/log.h>
+#include <pbrt/util/mesh.h>
+#include <pbrt/util/parallel.h>
+#include <pbrt/util/pstd.h>
+#include <pbrt/util/stats.h>
 #include <pbrt/wavefront/aggregate.h>
+#include <pbrt/wavefront/intersect.h>
+
+#include <embree4/rtcore.h>
 
 namespace pbrt {
 
@@ -15,43 +31,209 @@ SyclAggregate::SyclAggregate(
     const std::map<std::string, Medium> &media,
     const std::map<std::string, pbrt::Material> &namedMaterials,
     const std::vector<pbrt::Material> &materials) {
-    // Keep bounds functional for UI/camera framing while SYCL kernels are ported.
-    cpuBoundsAggregate = std::make_unique<CPUAggregate>(
-        scene, textures, shapeIndexToAreaLights, media, namedMaterials, materials);
-    bounds = cpuBoundsAggregate->Bounds();
+    aggregate = scene.CreateAggregate(textures, shapeIndexToAreaLights, media, namedMaterials,
+                                      materials);
+    bounds = aggregate ? aggregate.Bounds() : Bounds3f();
 
-    LOG_VERBOSE("SYCL wavefront backend selected (phase 1 scaffold)");
+    if (aggregate && !aggregate.Is<EmbreeAggregate>())
+        LOG_FATAL("SYCL backend expected an Embree top-level accelerator but got \"%s\".",
+                  aggregate.ToString());
+
+    LOG_VERBOSE("SYCL wavefront backend selected (aggregate kernels mirrored from CPU path)");
 }
 
 SyclAggregate::~SyclAggregate() = default;
 
-[[noreturn]] void SyclAggregate::KernelNotYetPorted(const char *kernelName) {
-    LOG_FATAL(
-        "SYCL backend selected, but \"%s\" is not implemented yet. "
-        "This is phase 1 scaffolding; wavefront intersection kernels still need a SYCL "
-        "port.",
-        kernelName);
+void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
+                                     EscapedRayQueue *escapedRayQueue,
+                                     HitAreaLightQueue *hitAreaLightQueue,
+                                     MaterialEvalQueue *basicEvalMaterialQueue,
+                                     MaterialEvalQueue *universalEvalMaterialQueue,
+                                     MediumSampleQueue *mediumSampleQueue,
+                                     RayQueue *nextRayQueue) const {
+    Primitive aggregate = this->aggregate;
+#if defined(PBRT_SYCL_KERNELS_ENABLED) && PBRT_HAVE_SYCL_HEADERS
+    if (aggregate && aggregate.Is<EmbreeAggregate>()) {
+        const EmbreeAggregate *embree = aggregate.Cast<EmbreeAggregate>();
+        if (embree->HasSYCLGPUTraversal()) {
+            int nRays = rayQueue->Size();
+            auto &queue = GetSYCLQueue();
+            RTCTraversable traversable = embree->GetSYCLTraversable();
+            RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+
+            int *rayState = pbrt_sycl::malloc_shared<int>(nRays, queue);
+            Float *candidateTMax = pbrt_sycl::malloc_shared<Float>(nRays, queue);
+            if (!rayState || !candidateTMax)
+                LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
+
+            SYCLParallelFor("SYCL IntersectClosest Traversal", nRays, [=](int index) {
+                const RayWorkItem r = (*rayQueue)[index];
+
+                RTCRayHit rayhit;
+                rayhit.ray.org_x = r.ray.o.x;
+                rayhit.ray.org_y = r.ray.o.y;
+                rayhit.ray.org_z = r.ray.o.z;
+                rayhit.ray.dir_x = r.ray.d.x;
+                rayhit.ray.dir_y = r.ray.d.y;
+                rayhit.ray.dir_z = r.ray.d.z;
+                rayhit.ray.tnear = 0.f;
+                rayhit.ray.tfar = Infinity;
+                rayhit.ray.mask = 0xFFFFFFFF;
+                rayhit.ray.flags = 0;
+                rayhit.ray.time = r.ray.time;
+                rayhit.ray.id = 0;
+                rayhit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+                rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
+                rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
+
+                RTCIntersectArguments args;
+                rtcInitIntersectArguments(&args);
+                args.feature_mask = featureMask;
+                rtcTraversableIntersect1(traversable, &rayhit, &args);
+
+                if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID) {
+                    rayState[index] = 0;
+                    candidateTMax[index] = Infinity;
+                } else {
+                    rayState[index] = 1;
+                    candidateTMax[index] =
+                        Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f;
+                }
+            });
+
+            ParallelFor(0, nRays, [=](int index) {
+                const RayWorkItem r = (*rayQueue)[index];
+                if (rayState[index] == 0) {
+                    EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+                    return;
+                }
+
+                pstd::optional<ShapeIntersection> si =
+                    aggregate.Intersect(r.ray, candidateTMax[index]);
+                if (!si)
+                    EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+                else
+                    EnqueueWorkAfterIntersection(
+                        r, r.ray.medium, si->tHit, si->intr, mediumSampleQueue,
+                        nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
+                        universalEvalMaterialQueue);
+            });
+
+            pbrt_sycl::free(rayState, queue);
+            pbrt_sycl::free(candidateTMax, queue);
+            return;
+        }
+    }
+#endif
+    ParallelFor(0, rayQueue->Size(), [=](int index) {
+        const RayWorkItem r = (*rayQueue)[index];
+        if (!aggregate) {
+            EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+            return;
+        }
+        pstd::optional<ShapeIntersection> si = aggregate.Intersect(r.ray);
+        if (!si)
+            EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+        else
+            EnqueueWorkAfterIntersection(
+                r, r.ray.medium, si->tHit, si->intr, mediumSampleQueue, nextRayQueue,
+                hitAreaLightQueue, basicEvalMaterialQueue, universalEvalMaterialQueue);
+    });
 }
 
-void SyclAggregate::IntersectClosest(int, const RayQueue *, EscapedRayQueue *,
-                                     HitAreaLightQueue *, MaterialEvalQueue *,
-                                     MaterialEvalQueue *, MediumSampleQueue *,
-                                     RayQueue *) const {
-    KernelNotYetPorted("IntersectClosest");
+void SyclAggregate::IntersectShadow(int maxRays, ShadowRayQueue *shadowRayQueue,
+                                    SOA<PixelSampleState> *pixelSampleState) const {
+    Primitive aggregate = this->aggregate;
+#if defined(PBRT_SYCL_KERNELS_ENABLED)
+    if (aggregate && aggregate.Is<EmbreeAggregate>()) {
+        const EmbreeAggregate *embree = aggregate.Cast<EmbreeAggregate>();
+        if (embree->HasSYCLGPUTraversal()) {
+            RTCTraversable traversable = embree->GetSYCLTraversable();
+            RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+            SYCLParallelFor("SYCL IntersectShadow", shadowRayQueue->Size(),
+                            [=](int index) {
+                                const ShadowRayWorkItem w = (*shadowRayQueue)[index];
+                                RTCRay rtcRay;
+                                rtcRay.org_x = w.ray.o.x;
+                                rtcRay.org_y = w.ray.o.y;
+                                rtcRay.org_z = w.ray.o.z;
+                                rtcRay.dir_x = w.ray.d.x;
+                                rtcRay.dir_y = w.ray.d.y;
+                                rtcRay.dir_z = w.ray.d.z;
+                                rtcRay.tnear = ShadowEpsilon;
+                                rtcRay.tfar = w.tMax;
+                                rtcRay.mask = 0xFFFFFFFF;
+                                rtcRay.flags = 0;
+                                rtcRay.time = w.ray.time;
+                                rtcRay.id = 0;
+
+                                RTCOccludedArguments args;
+                                rtcInitOccludedArguments(&args);
+                                args.feature_mask = featureMask;
+                                rtcTraversableOccluded1(traversable, &rtcRay, &args);
+
+                                bool hit = rtcRay.tfar < 0;
+                                RecordShadowRayResult(w, pixelSampleState, hit);
+                            });
+            return;
+        }
+    }
+#endif
+    ParallelFor(0, shadowRayQueue->Size(), [=](int index) {
+        const ShadowRayWorkItem w = (*shadowRayQueue)[index];
+        bool hit = aggregate.IntersectP(w.ray, w.tMax);
+        RecordShadowRayResult(w, pixelSampleState, hit);
+    });
 }
 
-void SyclAggregate::IntersectShadow(int, ShadowRayQueue *,
-                                    SOA<PixelSampleState> *) const {
-    KernelNotYetPorted("IntersectShadow");
+void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueue,
+                                      SOA<PixelSampleState> *pixelSampleState) const {
+    Primitive aggregate = this->aggregate;
+    ParallelFor(0, shadowRayQueue->Size(), [=](int index) {
+        const ShadowRayWorkItem w = (*shadowRayQueue)[index];
+        pstd::optional<ShapeIntersection> si;
+        TraceTransmittance(
+            w, pixelSampleState,
+            [&](Ray ray, Float tMax) -> TransmittanceTraceResult {
+                si = aggregate.Intersect(ray, tMax);
+
+                if (!si)
+                    return TransmittanceTraceResult{false, Point3f(), Material()};
+                else
+                    return TransmittanceTraceResult{true, si->intr.p(),
+                                                    si->intr.material};
+            },
+            [&](Point3f p) -> Ray { return si->intr.SpawnRayTo(p); });
+    });
 }
 
-void SyclAggregate::IntersectShadowTr(int, ShadowRayQueue *,
-                                      SOA<PixelSampleState> *) const {
-    KernelNotYetPorted("IntersectShadowTr");
-}
+void SyclAggregate::IntersectOneRandom(
+    int maxRays, SubsurfaceScatterQueue *subsurfaceScatterQueue) const {
+    Primitive aggregate = this->aggregate;
+    ParallelFor(0, subsurfaceScatterQueue->Size(), [=](int index) {
+        const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
+        uint64_t seed = Hash(w.p0, w.p1);
 
-void SyclAggregate::IntersectOneRandom(int, SubsurfaceScatterQueue *) const {
-    KernelNotYetPorted("IntersectOneRandom");
+        WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
+        Interaction base(w.p0, 0.f /* FIXME time */, Medium());
+        while (true) {
+            Ray r = base.SpawnRayTo(w.p1);
+            if (r.d == Vector3f(0, 0, 0))
+                break;
+            pstd::optional<ShapeIntersection> si = aggregate.Intersect(r, 1);
+            if (!si)
+                break;
+            base = si->intr;
+            if (si->intr.material == w.material)
+                wrs.Add(SubsurfaceInteraction(si->intr), 1.f);
+        }
+
+        if (wrs.HasSample()) {
+            subsurfaceScatterQueue->reservoirPDF[index] = wrs.SampleProbability();
+            subsurfaceScatterQueue->ssi[index] = wrs.GetSample();
+        } else
+            subsurfaceScatterQueue->reservoirPDF[index] = 0;
+    });
 }
 
 }  // namespace pbrt
