@@ -486,6 +486,61 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         auto &queue = GetSYCLQueue();
         if (syclTraversalSupported)
             syclTraversable = rtcGetSceneTraversable(scene);
+
+        // Build a flat USM-allocated table indexed by geomID so that the SYCL
+        // hit-processing kernel can reconstruct SurfaceInteraction on GPU for
+        // native triangle geometries without re-traversing the CPU BVH.
+        if (!geometries.empty()) {
+            // Find the maximum geomID.
+            unsigned int maxGeomID = 0;
+            for (const auto &g : geometries)
+                if (g.geomID != RTC_INVALID_GEOMETRY_ID)
+                    maxGeomID = std::max(maxGeomID, g.geomID);
+
+            gpuHitInfoTableSize = int(maxGeomID) + 1;
+            gpuHitInfoTable = pbrt_sycl::malloc_shared<SyclGPUHitInfo>(
+                gpuHitInfoTableSize, queue);
+            if (!gpuHitInfoTable)
+                LOG_FATAL("Failed to allocate SYCL GPU hit info table (%d entries)",
+                          gpuHitInfoTableSize);
+
+            // Default-initialise all entries (UserPrimitive = CPU fallback).
+            for (int i = 0; i < gpuHitInfoTableSize; ++i)
+                new (&gpuHitInfoTable[i]) SyclGPUHitInfo();
+
+            for (const auto &g : geometries) {
+                if (g.geomID == RTC_INVALID_GEOMETRY_ID) continue;
+                SyclGPUHitInfo &info = gpuHitInfoTable[g.geomID];
+
+                if (g.nativeTriangle) {
+                    const Triangle *tri = nullptr;
+                    if (const GeometricPrimitive *gp =
+                            g.primitive.Cast<GeometricPrimitive>()) {
+                        tri = gp->shape.Cast<Triangle>();
+                        if (tri) {
+                            info.type = SyclGPUHitInfo::Type::NativeTriangle;
+                            info.triMesh = tri->GetMeshForEmbree();
+                            info.triIndex = tri->GetTriangleIndex();
+                            info.material = gp->material;
+                            info.areaLight = gp->areaLight;
+                            info.mediumInterface = gp->mediumInterface;
+                            info.hasMediumTransition =
+                                gp->mediumInterface.IsMediumTransition();
+                        }
+                    } else if (const SimplePrimitive *sp =
+                                   g.primitive.Cast<SimplePrimitive>()) {
+                        tri = sp->shape.Cast<Triangle>();
+                        if (tri) {
+                            info.type = SyclGPUHitInfo::Type::NativeTriangle;
+                            info.triMesh = tri->GetMeshForEmbree();
+                            info.triIndex = tri->GetTriangleIndex();
+                            info.material = sp->material;
+                        }
+                    }
+                }
+                // UserPrimitive entries stay as default (CPU fallback).
+            }
+        }
     }
 #endif
 }
@@ -499,6 +554,12 @@ EmbreeAccelerationStructure::~EmbreeAccelerationStructure() {
     if (device) {
         rtcReleaseDevice(device);
     }
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+    if (gpuHitInfoTable) {
+        pbrt_sycl::free(gpuHitInfoTable, GetSYCLQueue());
+        gpuHitInfoTable = nullptr;
+    }
+#endif
 }
 
 pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
@@ -628,6 +689,14 @@ RTCTraversable EmbreeAggregate::GetSYCLTraversable() const {
 
 RTCFeatureFlags EmbreeAggregate::GetSYCLFeatureMask() const {
     return accelStructure ? accelStructure->GetSYCLFeatureMask() : RTC_FEATURE_FLAG_ALL;
+}
+
+const SyclGPUHitInfo *EmbreeAggregate::GetGPUHitInfoTable() const {
+    return accelStructure ? accelStructure->GetGPUHitInfoTable() : nullptr;
+}
+
+int EmbreeAggregate::GetGPUHitInfoTableSize() const {
+    return accelStructure ? accelStructure->GetGPUHitInfoTableSize() : 0;
 }
 #endif
 

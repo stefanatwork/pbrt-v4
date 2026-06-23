@@ -60,16 +60,24 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
             auto &queue = GetSYCLQueue();
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+            const SyclGPUHitInfo *gpuHitInfo = embree->GetGPUHitInfoTable();
+            int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
+            // Allocate per-ray Embree hit results in USM so the hit-processing
+            // kernel can run on the GPU without re-traversing the CPU BVH.
+            RTCRayHit *rayHits = pbrt_sycl::malloc_shared<RTCRayHit>(nRays, queue);
+            // needsCPUHit flags rays whose hit requires CPU-side processing
+            // (non-triangle primitives: spheres, bilinear patches, etc.)
             int *needsCPUHit = pbrt_sycl::malloc_shared<int>(nRays, queue);
             Float *candidateTMax = pbrt_sycl::malloc_shared<Float>(nRays, queue);
-            if (!needsCPUHit || !candidateTMax)
+            if (!rayHits || !needsCPUHit || !candidateTMax)
                 LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
 
+            // Phase 1 (GPU): Embree SYCL traversal.
             SYCLParallelFor("SYCL IntersectClosest Traversal", nRays, [=](int index) {
                 const RayWorkItem r = (*rayQueue)[index];
 
-                RTCRayHit rayhit;
+                RTCRayHit &rayhit = rayHits[index];
                 rayhit.ray.org_x = r.ray.o.x;
                 rayhit.ray.org_y = r.ray.o.y;
                 rayhit.ray.org_z = r.ray.o.z;
@@ -95,13 +103,49 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                     EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
                     needsCPUHit[index] = 0;
                     candidateTMax[index] = Infinity;
-                } else {
+                    return;
+                }
+
+                // Phase 2 (GPU): reconstruct SurfaceInteraction for native
+                // triangle hits directly from Embree hit data.
+                bool handled = false;
+                if (gpuHitInfo &&
+                    (int)rayhit.hit.geomID < gpuHitInfoSize &&
+                    gpuHitInfo[rayhit.hit.geomID].type ==
+                        SyclGPUHitInfo::Type::NativeTriangle) {
+                    const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
+                    if (hi.triMesh) {
+                        float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
+                        float b0 = 1.f - b1 - b2;
+                        TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
+                        SurfaceInteraction intr =
+                            Triangle::InteractionFromIntersection(
+                                hi.triMesh, hi.triIndex, ti, r.ray.time,
+                                -r.ray.d);
+                        intr.material = hi.material;
+                        intr.areaLight = hi.areaLight;
+                        if (hi.hasMediumTransition)
+                            intr.mediumInterface = &hi.mediumInterface;
+                        EnqueueWorkAfterIntersection(
+                            r, r.ray.medium, rayhit.ray.tfar, intr,
+                            mediumSampleQueue, nextRayQueue, hitAreaLightQueue,
+                            basicEvalMaterialQueue, universalEvalMaterialQueue);
+                        handled = true;
+                    }
+                }
+
+                if (!handled) {
+                    // Non-triangle primitive: fall back to CPU BVH re-traversal.
                     needsCPUHit[index] = 1;
                     candidateTMax[index] =
                         Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f;
+                } else {
+                    needsCPUHit[index] = 0;
+                    candidateTMax[index] = Infinity;
                 }
             });
 
+            // Phase 3 (CPU): handle non-triangle primitives that needed BVH fallback.
             ParallelFor(0, nRays, [=](int index) {
                 if (!needsCPUHit[index])
                     return;
@@ -118,6 +162,7 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                         universalEvalMaterialQueue);
             });
 
+            pbrt_sycl::free(rayHits, queue);
             pbrt_sycl::free(needsCPUHit, queue);
             pbrt_sycl::free(candidateTMax, queue);
             return;
@@ -286,46 +331,89 @@ void SyclAggregate::IntersectOneRandom(
             auto &queue = GetSYCLQueue();
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+            const SyclGPUHitInfo *gpuHitInfo = embree->GetGPUHitInfoTable();
+            int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
             int *needsCPUTrace = pbrt_sycl::malloc_shared<int>(nRays, queue);
             if (!needsCPUTrace)
                 LOG_FATAL("Unable to allocate SYCL shared buffer for subsurface traversal.");
 
-            SYCLParallelFor("SYCL IntersectOneRandom prepass", nRays, [=](int index) {
+            SYCLParallelFor("SYCL IntersectOneRandom", nRays, [=](int index) {
                 const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
+                uint64_t seed = Hash(w.p0, w.p1);
+                WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
                 Interaction base(w.p0, 0.f /* FIXME time */, Medium());
-                Ray r = base.SpawnRayTo(w.p1);
-                if (r.d == Vector3f(0, 0, 0)) {
-                    subsurfaceScatterQueue->reservoirPDF[index] = 0;
-                    needsCPUTrace[index] = 0;
+
+                bool cpuFallback = false;
+                while (true) {
+                    Ray r = base.SpawnRayTo(w.p1);
+                    if (r.d == Vector3f(0, 0, 0))
+                        break;
+
+                    RTCRayHit rayhit;
+                    rayhit.ray.org_x = r.o.x;
+                    rayhit.ray.org_y = r.o.y;
+                    rayhit.ray.org_z = r.o.z;
+                    rayhit.ray.dir_x = r.d.x;
+                    rayhit.ray.dir_y = r.d.y;
+                    rayhit.ray.dir_z = r.d.z;
+                    rayhit.ray.tnear = ShadowEpsilon;
+                    rayhit.ray.tfar = 1.f;
+                    rayhit.ray.mask = 0xFFFFFFFF;
+                    rayhit.ray.flags = 0;
+                    rayhit.ray.time = r.time;
+                    rayhit.ray.id = 0;
+                    rayhit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+                    rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
+                    rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
+
+                    RTCIntersectArguments args;
+                    rtcInitIntersectArguments(&args);
+                    args.feature_mask = featureMask;
+                    rtcTraversableIntersect1(traversable, &rayhit, &args);
+
+                    if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID)
+                        break;
+
+                    if (!gpuHitInfo || (int)rayhit.hit.geomID >= gpuHitInfoSize ||
+                        gpuHitInfo[rayhit.hit.geomID].type !=
+                            SyclGPUHitInfo::Type::NativeTriangle) {
+                        cpuFallback = true;
+                        break;
+                    }
+
+                    const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
+                    if (!hi.triMesh) {
+                        cpuFallback = true;
+                        break;
+                    }
+
+                    float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
+                    float b0 = 1.f - b1 - b2;
+                    TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
+                    SurfaceInteraction intr = Triangle::InteractionFromIntersection(
+                        hi.triMesh, hi.triIndex, ti, r.time, -r.d);
+                    intr.material = hi.material;
+                    intr.areaLight = hi.areaLight;
+                    if (hi.hasMediumTransition)
+                        intr.mediumInterface = &hi.mediumInterface;
+
+                    base = intr;
+                    if (intr.material == w.material)
+                        wrs.Add(SubsurfaceInteraction(intr), 1.f);
+                }
+
+                if (cpuFallback) {
+                    needsCPUTrace[index] = 1;
                     return;
                 }
 
-                RTCRay rtcRay;
-                rtcRay.org_x = r.o.x;
-                rtcRay.org_y = r.o.y;
-                rtcRay.org_z = r.o.z;
-                rtcRay.dir_x = r.d.x;
-                rtcRay.dir_y = r.d.y;
-                rtcRay.dir_z = r.d.z;
-                rtcRay.tnear = ShadowEpsilon;
-                rtcRay.tfar = 1.f;
-                rtcRay.mask = 0xFFFFFFFF;
-                rtcRay.flags = 0;
-                rtcRay.time = r.time;
-                rtcRay.id = 0;
-
-                RTCOccludedArguments args;
-                rtcInitOccludedArguments(&args);
-                args.feature_mask = featureMask;
-                rtcTraversableOccluded1(traversable, &rtcRay, &args);
-
-                bool anyHit = rtcRay.tfar < 0;
-                if (!anyHit) {
-                    subsurfaceScatterQueue->reservoirPDF[index] = 0;
-                    needsCPUTrace[index] = 0;
+                needsCPUTrace[index] = 0;
+                if (wrs.HasSample()) {
+                    subsurfaceScatterQueue->reservoirPDF[index] = wrs.SampleProbability();
+                    subsurfaceScatterQueue->ssi[index] = wrs.GetSample();
                 } else
-                    needsCPUTrace[index] = 1;
+                    subsurfaceScatterQueue->reservoirPDF[index] = 0;
             });
 
             ParallelFor(0, nRays, [=](int index) {

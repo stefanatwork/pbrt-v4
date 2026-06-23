@@ -7,10 +7,14 @@
 
 #include <pbrt/pbrt.h>
 
+#include <pbrt/base/light.h>
+#include <pbrt/base/material.h>
 #include <pbrt/cpu/primitive.h>
 #ifdef PBRT_BUILD_SYCL_BACKEND
 #include <pbrt/gpu/sycl/device.h>
 #endif
+#include <pbrt/interaction.h>
+#include <pbrt/shapes.h>
 #include <pbrt/util/parallel.h>
 
 #include <embree4/rtcore.h>
@@ -21,6 +25,29 @@
 #include <vector>
 
 namespace pbrt {
+
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+// GPU-accessible hit info for a single Embree geometry (one per geomID).
+// For native triangle geometries this lets the SYCL hit-processing kernel
+// reconstruct the full SurfaceInteraction without re-traversing the CPU BVH.
+struct SyclGPUHitInfo {
+    enum class Type : uint8_t {
+        NativeTriangle,  // Embree RTC_GEOMETRY_TYPE_TRIANGLE geometry
+        UserPrimitive,   // User / curve / bilinear / quadric – CPU fallback
+    } type = Type::UserPrimitive;
+
+    // For NativeTriangle: pointer to the shared TriangleMesh (in USM) and
+    // the index of this triangle within that mesh.
+    const TriangleMesh *triMesh = nullptr;
+    int triIndex = 0;
+
+    // Per-primitive material and emitter data.
+    Material material;
+    Light areaLight;
+    MediumInterface mediumInterface;
+    bool hasMediumTransition = false;
+};
+#endif  // PBRT_BUILD_SYCL_BACKEND
 
 // EmbreeAccelerationStructure - Uses Embree for ray tracing
 class EmbreeAccelerationStructure {
@@ -44,6 +71,10 @@ class EmbreeAccelerationStructure {
     }
     RTCTraversable GetSYCLTraversable() const { return syclTraversable; }
     RTCFeatureFlags GetSYCLFeatureMask() const { return syclFeatureMask; }
+
+    // GPU hit-info table: indexed by geomID, allocated in USM shared memory.
+    const SyclGPUHitInfo *GetGPUHitInfoTable() const { return gpuHitInfoTable; }
+    int GetGPUHitInfoTableSize() const { return gpuHitInfoTableSize; }
 #endif
 
   private:
@@ -57,6 +88,8 @@ class EmbreeAccelerationStructure {
     RTCTraversable syclTraversable = nullptr;
     RTCFeatureFlags syclFeatureMask = RTC_FEATURE_FLAG_ALL;
     bool syclTraversalSupported = true;
+    SyclGPUHitInfo *gpuHitInfoTable = nullptr;
+    int gpuHitInfoTableSize = 0;
 #endif
 };
 
@@ -77,6 +110,8 @@ class EmbreeAggregate {
     bool HasSYCLGPUTraversal() const;
     RTCTraversable GetSYCLTraversable() const;
     RTCFeatureFlags GetSYCLFeatureMask() const;
+    const SyclGPUHitInfo *GetGPUHitInfoTable() const;
+    int GetGPUHitInfoTableSize() const;
 #endif
 
   private:
