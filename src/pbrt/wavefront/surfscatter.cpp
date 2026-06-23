@@ -64,6 +64,15 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
         "%s + BxDF eval (%s tex)", ConcreteMaterial::Name(),
         std::is_same_v<TextureEvaluator, BasicTextureEvaluator> ? "Basic" : "Universal");
 
+    auto cameraLocal = camera;
+    int samplesPerPixelLocal = samplesPerPixel;
+    auto *pixelSampleStatePtr = &pixelSampleState;
+    bool regularizeLocal = regularize;
+    bool initializeVisibleSurfaceLocal = initializeVisibleSurface;
+    auto *bssrdfEvalQueuePtr = bssrdfEvalQueue;
+    bool haveMediaLocal = haveMedia;
+    LightSampler lightSamplerLocal = lightSampler;
+    auto *shadowRayQueuePtr = shadowRayQueue;
     RayQueue *nextRayQueue = NextRayQueue(wavefrontDepth);
     auto queue = evalQueue->Get<MaterialEvalWorkItem<ConcreteMaterial>>();
     ForAllQueued(
@@ -77,7 +86,8 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
             if (!GetOptions().disableTextureFiltering) {
                 Point3f pc = movingFromCamera.ApplyInverse(Point3f(w.pi));
                 Normal3f nc = movingFromCamera.ApplyInverse(w.n);
-                camera.Approximate_dp_dxy(pc, nc, w.time, samplesPerPixel, &dpdx, &dpdy);
+                cameraLocal.Approximate_dp_dxy(pc, nc, w.time, samplesPerPixelLocal, &dpdx,
+                                               &dpdy);
                 Vector3f dpdu = w.dpdu, dpdv = w.dpdv;
                 // Estimate screen-space change in $(u,v)$
                 // Compute $\transpose{\XFORM{A}} \XFORM{A}$ and its determinant
@@ -138,14 +148,14 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
             BSDF bsdf(ctx.ns, ctx.dpdus, &bxdf);
             // Handle terminated secondary wavelengths after BSDF creation
             if (lambda.SecondaryTerminated())
-                pixelSampleState.lambda[w.pixelIndex] = lambda;
+                pixelSampleStatePtr->lambda[w.pixelIndex] = lambda;
 
             // Regularize BSDF, if appropriate
-            if (regularize && w.anyNonSpecularBounces)
+            if (regularizeLocal && w.anyNonSpecularBounces)
                 bsdf.Regularize();
 
             // Initialize _VisibleSurface_ at first intersection if necessary
-            if (w.depth == 0 && initializeVisibleSurface) {
+            if (w.depth == 0 && initializeVisibleSurfaceLocal) {
                 SurfaceInteraction isect;
                 isect.pi = w.pi;
                 isect.n = w.n;
@@ -175,13 +185,13 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
 
                 SampledSpectrum albedo = bsdf.rho(isect.wo, ucRho, uRho);
 
-                pixelSampleState.visibleSurface[w.pixelIndex] =
+                pixelSampleStatePtr->visibleSurface[w.pixelIndex] =
                     VisibleSurface(isect, albedo, lambda);
             }
 
             // Sample BSDF and enqueue indirect ray at intersection point
             Vector3f wo = w.wo;
-            RaySamples raySamples = pixelSampleState.samples[w.pixelIndex];
+            RaySamples raySamples = pixelSampleStatePtr->samples[w.pixelIndex];
             pstd::optional<BSDFSample> bsdfSample = bsdf.Sample_f<ConcreteBxDF>(
                 wo, raySamples.indirect.uc, raySamples.indirect.u);
             if (bsdfSample) {
@@ -225,14 +235,14 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
                     // Initialize spawned ray and enqueue for next ray depth
                     if (bsdfSample->IsTransmission() &&
                         w.material->HasSubsurfaceScattering()) {
-                        bssrdfEvalQueue->Push(w.material, lambda, beta, r_u,
-                                              Point3f(w.pi), wo, w.n, ns, dpdus, w.uv,
-                                              w.depth, w.mediumInterface, etaScale,
-                                              w.pixelIndex);
+                        bssrdfEvalQueuePtr->Push(
+                            w.material, lambda, beta, r_u, Point3f(w.pi), wo, w.n, ns,
+                            dpdus, w.uv, w.depth, w.mediumInterface, etaScale,
+                            w.pixelIndex);
                     } else {
                         Ray ray = SpawnRay(w.pi, w.n, w.time, wi);
                         // Initialize _ray_ medium if media are present
-                        if (haveMedia)
+                        if (haveMediaLocal)
                             ray.medium = Dot(ray.d, w.n) > 0 ? w.mediumInterface.outside
                                                              : w.mediumInterface.inside;
 
@@ -269,7 +279,7 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
                 else if (IsTransmissive(flags) && IsReflective(flags))
                     ctx.pi = OffsetRayOrigin(ctx.pi, w.n, -wo);
                 pstd::optional<SampledLight> sampledLight =
-                    lightSampler.Sample(ctx, raySamples.direct.uc);
+                    lightSamplerLocal.Sample(ctx, raySamples.direct.uc);
                 if (!sampledLight)
                     return;
                 Light light = sampledLight->light;
@@ -308,12 +318,12 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
                 SampledSpectrum Ld = beta * ls->L;
                 Ray ray = SpawnRayTo(w.pi, w.n, w.time, ls->pLight.pi, ls->pLight.n);
                 // Initialize _ray_ medium if media are present
-                if (haveMedia)
+                if (haveMediaLocal)
                     ray.medium = Dot(ray.d, w.n) > 0 ? w.mediumInterface.outside
                                                      : w.mediumInterface.inside;
 
-                shadowRayQueue->Push(ShadowRayWorkItem{ray, 1 - ShadowEpsilon, lambda, Ld,
-                                                       r_u, r_l, w.pixelIndex});
+                shadowRayQueuePtr->Push(ShadowRayWorkItem{ray, 1 - ShadowEpsilon, lambda,
+                                                          Ld, r_u, r_l, w.pixelIndex});
 
                 PBRT_DBG("w.index %d spawned shadow ray depth %d Ld %f %f %f %f "
                          "new beta %f %f %f %f beta/uni %f %f %f %f Ld/uni %f %f %f %f\n",

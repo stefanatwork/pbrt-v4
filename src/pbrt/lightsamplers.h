@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <type_traits>
 #include <string>
 
 namespace pbrt {
@@ -460,5 +461,16 @@ PBRT_CPU_GPU inline Float LightSampler::PMF(Light light) const {
 }
 
 }  // namespace pbrt
+
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+namespace sycl {
+template <>
+struct is_device_copyable<pbrt::BVHLightSampler> : std::true_type {};
+template <>
+struct is_device_copyable<pbrt::ExhaustiveLightSampler> : std::true_type {};
+template <>
+struct is_device_copyable<pbrt::LightSampler> : std::true_type {};
+}  // namespace sycl
+#endif
 
 #endif  // PBRT_LIGHTSAMPLERS_H
