@@ -334,10 +334,7 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
                          SafeDiv(Ld, r_u)[3]);
             }
     };
-    if (Options->useGPU)
-        SYCLParallelFor(desc.c_str(), queue->Size(), evalOne);
-    else
-        pbrt::ParallelFor(0, queue->Size(), evalOne);
+    pbrt::ParallelFor(0, queue->Size(), evalOne);
 }
 
 }  // namespace pbrt
