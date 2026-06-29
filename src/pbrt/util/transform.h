@@ -175,9 +175,9 @@ class Transform {
             return Point3fi(Point3f(xp, yp, zp), pError) / wp;
     }
 
-    PBRT_CPU_GPU
+    PBRT_SYCL_DEVICE_FUNCTION
     Vector3fi operator()(const Vector3fi &v) const;
-    PBRT_CPU_GPU
+    PBRT_SYCL_DEVICE_FUNCTION
     Point3fi ApplyInverse(const Point3fi &p) const;
 
   private:

@@ -1229,15 +1229,15 @@ PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Point2f WrapEqualAreaSquare(Point2f p);
 
 // Spline Interpolation Declarations
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Float CatmullRom(pstd::span<const Float> nodes, pstd::span<const Float> values, Float x);
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 bool CatmullRomWeights(pstd::span<const Float> nodes, Float x, int *offset,
                        pstd::span<Float> weights);
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Float IntegrateCatmullRom(pstd::span<const Float> nodes, pstd::span<const Float> values,
                           pstd::span<Float> cdf);
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Float InvertCatmullRom(pstd::span<const Float> x, pstd::span<const Float> values,
                        Float u);
 

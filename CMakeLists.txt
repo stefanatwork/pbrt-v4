@@ -945,7 +945,12 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/wavefront/camera.cpp
     src/pbrt/wavefront/film.cpp
     src/pbrt/wavefront/integrator.cpp
+    src/pbrt/wavefront/media.cpp
     src/pbrt/wavefront/samples.cpp
+    src/pbrt/util/sampling.cpp
+    src/pbrt/util/noise.cpp
+    src/pbrt/util/math.cpp
+    src/pbrt/util/transform.cpp
     src/pbrt/util/primes.cpp
     src/pbrt/util/sobolmatrices.cpp
     PROPERTIES
@@ -956,9 +961,14 @@ if (PBRT_BUILD_SYCL_BACKEND)
   set_source_files_properties (
     src/pbrt/wavefront/camera.cpp
     src/pbrt/wavefront/film.cpp
+    src/pbrt/wavefront/media.cpp
     src/pbrt/wavefront/samples.cpp
     src/pbrt/wavefront/integrator.cpp
     src/pbrt/wavefront/subsurface.cpp
+    src/pbrt/util/sampling.cpp
+    src/pbrt/util/noise.cpp
+    src/pbrt/util/math.cpp
+    src/pbrt/util/transform.cpp
     src/pbrt/gpu/sycl/aggregate.cpp
     PROPERTIES
     COMPILE_DEFINITIONS "PBRT_SYCL_KERNELS_ENABLED")

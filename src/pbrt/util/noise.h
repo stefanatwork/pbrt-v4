@@ -9,15 +9,15 @@
 
 namespace pbrt {
 
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Float Noise(Float x, Float y = .5f, Float z = .5f);
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Float Noise(Point3f p);
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Vector3f DNoise(Point3f p);
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Float FBm(Point3f p, Vector3f dpdx, Vector3f dpdy, Float omega, int octaves);
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Float Turbulence(Point3f p, Vector3f dpdx, Vector3f dpdy, Float omega, int octaves);
 
 }  // namespace pbrt

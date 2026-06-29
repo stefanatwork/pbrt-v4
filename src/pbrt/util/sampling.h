@@ -34,23 +34,23 @@ PBRT_CPU_GPU inline int SampleDiscrete(pstd::span<const Float> weights, Float u,
 PBRT_CPU_GPU inline Float SampleLinear(Float u, Float a, Float b);
 PBRT_CPU_GPU inline Float InvertLinearSample(Float x, Float a, Float b);
 
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 pstd::array<Float, 3> SampleSphericalTriangle(const pstd::array<Point3f, 3> &v, Point3f p,
                                               Point2f u, Float *pdf = nullptr);
 
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Point2f InvertSphericalTriangleSample(const pstd::array<Point3f, 3> &v, Point3f p,
                                       Vector3f w);
 
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Point3f SampleSphericalRectangle(Point3f p, Point3f v00, Vector3f eu, Vector3f ev,
                                  Point2f u, Float *pdf = nullptr);
 
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Point2f InvertSphericalRectangleSample(Point3f pRef, Point3f v00, Vector3f eu,
                                        Vector3f ev, Point3f pRect);
 
-PBRT_CPU_GPU
+PBRT_SYCL_DEVICE_FUNCTION
 Vector3f SampleHenyeyGreenstein(Vector3f wo, Float g, Point2f u, Float *pdf = nullptr);
 
 PBRT_CPU_GPU
@@ -808,7 +808,7 @@ class AliasTable {
     AliasTable(Allocator alloc = {}) : bins(alloc) {}
     AliasTable(pstd::span<const Float> weights, Allocator alloc = {});
 
-    PBRT_CPU_GPU
+    PBRT_SYCL_DEVICE_FUNCTION
     int Sample(Float u, Float *pmf = nullptr, Float *uRemapped = nullptr) const;
     std::string ToString() const;
 
