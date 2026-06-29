@@ -958,6 +958,7 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/wavefront/film.cpp
     src/pbrt/wavefront/samples.cpp
     src/pbrt/wavefront/integrator.cpp
+    src/pbrt/wavefront/subsurface.cpp
     src/pbrt/gpu/sycl/aggregate.cpp
     PROPERTIES
     COMPILE_DEFINITIONS "PBRT_SYCL_KERNELS_ENABLED")
