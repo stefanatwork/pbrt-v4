@@ -83,6 +83,10 @@ PBRT_CPU_GPU inline const BasicPBRTOptions &GetOptions();
 PBRT_CPU_GPU inline const BasicPBRTOptions &GetOptions() {
 #if defined(PBRT_IS_GPU_CODE)
     return OptionsGPU;
+#elif defined(__SYCL_DEVICE_ONLY__)
+    // SYCL device code cannot safely dereference the host Options pointer.
+    static const BasicPBRTOptions optionsSYCLDeviceDefaults{};
+    return optionsSYCLDeviceDefaults;
 #else
     return *Options;
 #endif
