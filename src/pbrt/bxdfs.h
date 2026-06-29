@@ -26,6 +26,15 @@
 
 namespace pbrt {
 
+PBRT_CPU_GPU inline uint64_t LayeredBxDFSeed() {
+#if defined(__SYCL_DEVICE_ONLY__)
+    // SYCL device code cannot read host-side global Options directly.
+    return 0;
+#else
+    return GetOptions().seed;
+#endif
+}
+
 // DiffuseBxDF Definition
 class DiffuseBxDF {
   public:
@@ -507,7 +516,7 @@ class LayeredBxDF {
             f = nSamples * enterInterface.f(wo, wi, mode);
 
         // Declare _RNG_ for layered BSDF evaluation
-        RNG rng(Hash(GetOptions().seed, wo), Hash(wi));
+        RNG rng(Hash(LayeredBxDFSeed(), wo), Hash(wi));
         auto r = [&rng]() {
             return std::min<Float>(rng.Uniform<Float>(), OneMinusEpsilon);
         };
@@ -680,7 +689,7 @@ class LayeredBxDF {
         bool specularPath = bs->IsSpecular();
 
         // Declare _RNG_ for layered BSDF sampling
-        RNG rng(Hash(GetOptions().seed, wo), Hash(uc, u));
+        RNG rng(Hash(LayeredBxDFSeed(), wo), Hash(uc, u));
         auto r = [&rng]() {
             return std::min<Float>(rng.Uniform<Float>(), OneMinusEpsilon);
         };
@@ -785,7 +794,7 @@ class LayeredBxDF {
         }
 
         // Declare _RNG_ for layered PDF evaluation
-        RNG rng(Hash(GetOptions().seed, wi), Hash(wo));
+        RNG rng(Hash(LayeredBxDFSeed(), wi), Hash(wo));
         auto r = [&rng]() {
             return std::min<Float>(rng.Uniform<Float>(), OneMinusEpsilon);
         };
