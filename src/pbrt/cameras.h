@@ -172,10 +172,15 @@ class CameraBase {
         Point3f px = xRay(tx), py = yRay(ty);
 
         // Estimate $\dpdx$ and $\dpdy$ in tangent plane at intersection point
-        Float sppScale =
-            GetOptions().disablePixelJitter
-                ? 1
-                : std::max<Float>(.125, 1 / std::sqrt((Float)samplesPerPixel));
+        Float sppScale;
+#if defined(__SYCL_DEVICE_ONLY__)
+        // SYCL device code cannot read host-side global Options directly.
+        sppScale = std::max<Float>(.125, 1 / std::sqrt((Float)samplesPerPixel));
+#else
+        sppScale = GetOptions().disablePixelJitter
+                       ? 1
+                       : std::max<Float>(.125, 1 / std::sqrt((Float)samplesPerPixel));
+#endif
         *dpdx =
             sppScale * RenderFromCamera(DownZFromCamera.ApplyInverse(px - pDownZ), time);
         *dpdy =
