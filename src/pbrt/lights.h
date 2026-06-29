@@ -509,7 +509,9 @@ class UniformInfiniteLight : public LightBase {
     SampledSpectrum Phi(SampledWavelengths lambda) const;
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    SampledSpectrum Le(const Ray &ray, const SampledWavelengths &lambda) const;
+    SampledSpectrum Le(const Ray &ray, const SampledWavelengths &lambda) const {
+        return scale * Lemit->Sample(lambda);
+    }
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLiSample> SampleLi(LightSampleContext ctx, Point2f u,
                                            SampledWavelengths lambda,

@@ -551,27 +551,52 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
         return;
     auto *escapedRayQueuePtr = escapedRayQueue;
     auto *infiniteLightsPtr = infiniteLights;
-    const LightSampler *lightSamplerPtr = &lightSampler;
     auto *psState = &pixelSampleState;
-    auto kernel = [=](int index) {
+    auto syclUniformKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
+        if (!(w.depth == 0 || w.specularBounce))
+            return;
         // Compute weighted radiance for escaped ray
         SampledSpectrum L(0.f);
         for (const auto &light : *infiniteLightsPtr) {
+            if (!light.Is<UniformInfiniteLight>())
+                continue;
+            SampledSpectrum Le = light.Cast<UniformInfiniteLight>()->Le(
+                Ray(w.rayo, w.rayd), w.lambda);
+            if (!Le)
+                continue;
+
+            Float denom = w.r_u.Average();
+            if ((denom > 0) && IsFinite(denom))
+                L += w.beta * Le / denom;
+        }
+        if (L) {
+            L += psState->L[w.pixelIndex];
+            psState->L[w.pixelIndex] = L;
+        }
+    };
+
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        SYCLParallelFor("Handle escaped rays (uniform lights)", escapedRayQueuePtr->Size(),
+                        syclUniformKernel);
+
+    const LightSampler *lightSamplerPtr = &lightSampler;
+    auto cpuKernel = [=](int index) {
+        const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
+        // The SYCL kernel above already handles this subset.
+        if (w.depth == 0 || w.specularBounce)
+            return;
+
+        SampledSpectrum L(0.f);
+        for (const auto &light : *infiniteLightsPtr) {
             if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
-                if (w.depth == 0 || w.specularBounce) {
-                    Float denom = w.r_u.Average();
-                    if ((denom > 0) && IsFinite(denom))
-                        L += w.beta * Le / denom;
-                } else {
-                    LightSampleContext ctx = w.prevIntrCtx;
-                    Float lightChoicePDF = lightSamplerPtr->PMF(ctx, light);
-                    SampledSpectrum r_l =
-                        w.r_l * lightChoicePDF * light.PDF_Li(ctx, w.rayd, true);
-                    Float denom = (w.r_u + r_l).Average();
-                    if ((denom > 0) && IsFinite(denom))
-                        L += w.beta * Le / denom;
-                }
+                LightSampleContext ctx = w.prevIntrCtx;
+                Float lightChoicePDF = lightSamplerPtr->PMF(ctx, light);
+                SampledSpectrum r_l =
+                    w.r_l * lightChoicePDF * light.PDF_Li(ctx, w.rayd, true);
+                Float denom = (w.r_u + r_l).Average();
+                if ((denom > 0) && IsFinite(denom))
+                    L += w.beta * Le / denom;
             }
         }
         if (L) {
@@ -580,9 +605,7 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
         }
     };
 
-    // SYCL dispatch for escaped-light accumulation currently depends on unresolved
-    // transitive light/shape device symbols for many scene configurations.
-    pbrt::ParallelFor(0, escapedRayQueuePtr->Size(), kernel);
+    pbrt::ParallelFor(0, escapedRayQueuePtr->Size(), cpuKernel);
 }
 
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {

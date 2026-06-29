@@ -961,11 +961,6 @@ UniformInfiniteLight::UniformInfiniteLight(const Transform &renderFromLight,
       Lemit(LookupSpectrum(Lemit)),
       scale(scale) {}
 
-PBRT_CPU_GPU SampledSpectrum UniformInfiniteLight::Le(const Ray &ray,
-                                         const SampledWavelengths &lambda) const {
-    return scale * Lemit->Sample(lambda);
-}
-
 PBRT_CPU_GPU pstd::optional<LightLiSample> UniformInfiniteLight::SampleLi(
     LightSampleContext ctx, Point2f u, SampledWavelengths lambda,
     bool allowIncompletePDF) const {
