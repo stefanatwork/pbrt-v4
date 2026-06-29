@@ -376,7 +376,7 @@ class RGBToSpectrumTable {
     RGBToSpectrumTable(const float *zNodes, const CoefficientArray *coeffs)
         : zNodes(zNodes), coeffs(coeffs) {}
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RGBSigmoidPolynomial operator()(RGB rgb) const;
 
     static void Init(Allocator alloc);

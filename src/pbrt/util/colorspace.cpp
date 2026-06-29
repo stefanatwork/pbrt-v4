@@ -9,6 +9,13 @@
 #endif
 #include <pbrt/options.h>
 
+// In SYCL builds, promote PBRT_CPU_GPU function definitions in this TU to
+// SYCL_EXTERNAL so they are callable from kernels in other translation units.
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(PBRT_SYCL_KERNELS_ENABLED)
+#undef PBRT_CPU_GPU
+#define PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
+#endif
+
 namespace pbrt {
 
 #ifdef PBRT_BUILD_GPU_RENDERER

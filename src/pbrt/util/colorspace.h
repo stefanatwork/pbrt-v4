@@ -23,7 +23,7 @@ class RGBColorSpace {
     RGBColorSpace(Point2f r, Point2f g, Point2f b, Spectrum illuminant,
                   const RGBToSpectrumTable *rgbToSpectrumTable, Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RGBSigmoidPolynomial ToRGBCoeffs(RGB rgb) const;
 
     static void Init(Allocator alloc);
