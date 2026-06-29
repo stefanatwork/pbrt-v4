@@ -120,13 +120,13 @@ class Transform {
 
     void Decompose(Vector3f *T, SquareMatrix<4> *R, SquareMatrix<4> *S) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Interaction operator()(const Interaction &in) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Interaction ApplyInverse(const Interaction &in) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SurfaceInteraction operator()(const SurfaceInteraction &si) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SurfaceInteraction ApplyInverse(const SurfaceInteraction &in) const;
 
     PBRT_CPU_GPU
@@ -488,16 +488,16 @@ class AnimatedTransform {
 
     std::string ToString() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Transform Interpolate(Float time) const;
 
     PBRT_CPU_GPU
     Ray operator()(const Ray &r, Float *tMax = nullptr) const;
     PBRT_CPU_GPU
     RayDifferential operator()(const RayDifferential &r, Float *tMax = nullptr) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Point3f operator()(Point3f p, Float time) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Vector3f operator()(Vector3f v, Float time) const;
 
     PBRT_CPU_GPU
