@@ -949,6 +949,7 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/wavefront/samples.cpp
     src/pbrt/util/color.cpp
     src/pbrt/util/colorspace.cpp
+    src/pbrt/util/spectrum.cpp
     src/pbrt/util/sampling.cpp
     src/pbrt/util/noise.cpp
     src/pbrt/util/math.cpp
