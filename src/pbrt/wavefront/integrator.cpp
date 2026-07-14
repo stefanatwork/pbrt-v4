@@ -610,39 +610,67 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
 
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     auto *hitAreaLightQueuePtr = hitAreaLightQueue;
-    const LightSampler *lightSamplerPtr = &lightSampler;
     auto *psState = &pixelSampleState;
-    auto kernel = [=](int index) {
+    auto syclKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
-        SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
+        if (!(w.depth == 0 || w.specularBounce))
+            return;
+        if (!w.areaLight.Is<DiffuseAreaLight>())
+            return;
+        const DiffuseAreaLight *diffuse = w.areaLight.Cast<DiffuseAreaLight>();
+        if (diffuse->HasImage())
+            return;
+
+        SampledSpectrum Le = diffuse->LNoImage(w.p, w.n, w.uv, w.wo, w.lambda);
         if (!Le)
             return;
 
         SampledSpectrum L(0.f);
-        if (w.depth == 0 || w.specularBounce) {
-            Float denom = w.r_u.Average();
-            if ((denom > 0) && IsFinite(denom))
-                L = w.beta * Le / denom;
-        } else {
-            Vector3f wi = -w.wo;
-            LightSampleContext ctx = w.prevIntrCtx;
-            Float lightChoicePDF = lightSamplerPtr->PMF(ctx, w.areaLight);
-            Float lightPDF = lightChoicePDF * w.areaLight.PDF_Li(ctx, wi, true);
-
-            SampledSpectrum r_u = w.r_u;
-            SampledSpectrum r_l = w.r_l * lightPDF;
-            Float denom = (r_u + r_l).Average();
-            if ((denom > 0) && IsFinite(denom))
-                L = w.beta * Le / denom;
-        }
+        Float denom = w.r_u.Average();
+        if ((denom > 0) && IsFinite(denom))
+            L = w.beta * Le / denom;
+        if (!L)
+            return;
 
         L += psState->L[w.pixelIndex];
         psState->L[w.pixelIndex] = L;
     };
 
-    // Keep this stage on CPU for SYCL backend until full light/shape device
-    // symbol export is in place for area-light PDF/Le paths.
-    pbrt::ParallelFor(0, hitAreaLightQueuePtr->Size(), kernel);
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        SYCLParallelFor("Handle emissive intersections (depth0/specular)",
+                        hitAreaLightQueuePtr->Size(), syclKernel);
+
+    const LightSampler *lightSamplerPtr = &lightSampler;
+    auto cpuKernel = [=](int index) {
+        const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
+        // The SYCL kernel above already handles this subset.
+        if (w.depth == 0 || w.specularBounce) {
+            if (w.areaLight.Is<DiffuseAreaLight>() &&
+                !w.areaLight.Cast<DiffuseAreaLight>()->HasImage())
+                return;
+        }
+
+        SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
+        if (!Le)
+            return;
+
+        Vector3f wi = -w.wo;
+        LightSampleContext ctx = w.prevIntrCtx;
+        Float lightChoicePDF = lightSamplerPtr->PMF(ctx, w.areaLight);
+        Float lightPDF = lightChoicePDF * w.areaLight.PDF_Li(ctx, wi, true);
+
+        SampledSpectrum r_u = w.r_u;
+        SampledSpectrum r_l = w.r_l * lightPDF;
+        Float denom = (r_u + r_l).Average();
+        if (!(denom > 0) || !IsFinite(denom))
+            return;
+
+        SampledSpectrum L = w.beta * Le / denom;
+        L += psState->L[w.pixelIndex];
+        psState->L[w.pixelIndex] = L;
+    };
+
+    pbrt::ParallelFor(0, hitAreaLightQueuePtr->Size(), cpuKernel);
 }
 
 void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {

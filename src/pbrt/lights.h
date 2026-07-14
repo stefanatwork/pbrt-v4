@@ -459,6 +459,21 @@ class DiffuseAreaLight : public LightBase {
             return scale * Lemit->Sample(lambda);
     }
 
+    PBRT_CPU_GPU
+    bool HasImage() const { return bool(image); }
+
+    PBRT_CPU_GPU
+    SampledSpectrum LNoImage(Point3f p, Normal3f n, Point2f uv, Vector3f w,
+                             const SampledWavelengths &lambda) const {
+        if (image)
+            return SampledSpectrum(0.f);
+        if (!twoSided && Dot(n, w) < 0)
+            return SampledSpectrum(0.f);
+        if (AlphaMasked(Interaction(p, uv)))
+            return SampledSpectrum(0.f);
+        return scale * Lemit->Sample(lambda);
+    }
+
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLiSample> SampleLi(LightSampleContext ctx, Point2f u,
                                            SampledWavelengths lambda,
