@@ -166,6 +166,8 @@ class WavefrontPathIntegrator {
     pstd::vector<Light> *infiniteLights;
     pstd::vector<Float> *infiniteLightChoicePMF = nullptr;
     bool allSceneLightsInfinite = false;
+    bool uniformLightSampler = false;
+    Float uniformLightChoicePDF = 0;
     bool allUniformInfiniteLights = false;
     bool oneImageInfiniteLight = false;
     bool onePortalImageInfiniteLight = false;
