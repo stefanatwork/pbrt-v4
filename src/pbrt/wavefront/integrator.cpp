@@ -649,11 +649,8 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
             return;
         if (!w.areaLight.Is<DiffuseAreaLight>())
             return;
-        const DiffuseAreaLight *diffuse = w.areaLight.Cast<DiffuseAreaLight>();
-        if (diffuse->HasImage())
-            return;
 
-        SampledSpectrum Le = diffuse->LNoImage(w.p, w.n, w.uv, w.wo, w.lambda);
+        SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
         if (!Le)
             return;
 
@@ -676,11 +673,8 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     auto cpuKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
         // The SYCL kernel above already handles this subset.
-        if (w.depth == 0 || w.specularBounce) {
-            if (w.areaLight.Is<DiffuseAreaLight>() &&
-                !w.areaLight.Cast<DiffuseAreaLight>()->HasImage())
-                return;
-        }
+        if ((w.depth == 0 || w.specularBounce) && w.areaLight.Is<DiffuseAreaLight>())
+            return;
 
         SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
         if (!Le)
