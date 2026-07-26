@@ -577,8 +577,17 @@ class ImageInfiniteLight : public LightBase {
 
     SampledSpectrum Phi(SampledWavelengths lambda) const;
 
-    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const;
+    PBRT_CPU_GPU
+    Float PDF_Li(LightSampleContext, Vector3f w, bool allowIncompletePDF) const {
+        Vector3f wLight = renderFromLight.ApplyInverse(w);
+        Point2f uv = EqualAreaSphereToSquare(wLight);
+        Float pdf = 0;
+        if (allowIncompletePDF)
+            pdf = compensatedDistribution.PDF(uv);
+        else
+            pdf = distribution.PDF(uv);
+        return pdf / (4 * Pi);
+    }
 
     PBRT_CPU_GPU
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,

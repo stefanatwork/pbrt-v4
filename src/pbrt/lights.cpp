@@ -1048,18 +1048,6 @@ ImageInfiniteLight::ImageInfiniteLight(Transform renderFromLight, Image im,
     compensatedDistribution = PiecewiseConstant2D(d, domain, alloc);
 }
 
-PBRT_CPU_GPU Float ImageInfiniteLight::PDF_Li(LightSampleContext ctx, Vector3f w,
-                                 bool allowIncompletePDF) const {
-    Vector3f wLight = renderFromLight.ApplyInverse(w);
-    Point2f uv = EqualAreaSphereToSquare(wLight);
-    Float pdf = 0;
-    if (allowIncompletePDF)
-        pdf = compensatedDistribution.PDF(uv);
-    else
-        pdf = distribution.PDF(uv);
-    return pdf / (4 * Pi);
-}
-
 SampledSpectrum ImageInfiniteLight::Phi(SampledWavelengths lambda) const {
     // We're computing fluence, then converting to power...
     SampledSpectrum sumL(0.);

@@ -135,6 +135,8 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
         !infiniteLights->empty() &&
         std::all_of(infiniteLights->begin(), infiniteLights->end(),
                     [](Light l) { return l.Is<UniformInfiniteLight>(); });
+    oneImageInfiniteLight =
+        infiniteLights->size() == 1 && (*infiniteLights)[0].Is<ImageInfiniteLight>();
     LOG_VERBOSE("Done creating lights");
 
     LOG_VERBOSE("Starting to create materials");
@@ -557,6 +559,7 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     auto *infiniteLightsPtr = infiniteLights;
     auto *psState = &pixelSampleState;
     bool allUniformInfiniteLightsLocal = allUniformInfiniteLights;
+    bool oneImageInfiniteLightLocal = oneImageInfiniteLight;
     auto syclUniformKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
         SampledSpectrum L(0.f);
@@ -575,8 +578,9 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
             if ((denom > 0) && IsFinite(denom))
                 L += w.beta * Le / denom;
         }
-        // Compute ImageInfiniteLight contribution on SYCL for depth-0/specular rays.
-        if (w.depth == 0 || w.specularBounce) {
+        // Compute ImageInfiniteLight contribution on SYCL for depth-0/specular rays
+        // and for the one-image-light scene subset.
+        if (w.depth == 0 || w.specularBounce || oneImageInfiniteLightLocal) {
             for (const auto &light : *infiniteLightsPtr) {
                 if (!light.Is<ImageInfiniteLight>())
                     continue;
@@ -585,7 +589,15 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                 if (!Le)
                     continue;
 
-                Float denom = w.r_u.Average();
+                Float denom = 0;
+                if (w.depth == 0 || w.specularBounce) {
+                    denom = w.r_u.Average();
+                } else if (oneImageInfiniteLightLocal) {
+                    const ImageInfiniteLight *imageLight = light.Cast<ImageInfiniteLight>();
+                    SampledSpectrum r_l =
+                        w.r_l * imageLight->PDF_Li(w.prevIntrCtx, w.rayd, true);
+                    denom = (w.r_u + r_l).Average();
+                }
                 if ((denom > 0) && IsFinite(denom))
                     L += w.beta * Le / denom;
             }
@@ -612,8 +624,10 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
             // UniformInfiniteLight contributions are handled by the SYCL kernel.
             if (light.Is<UniformInfiniteLight>())
                 continue;
-            // ImageInfiniteLight depth-0/specular contributions are handled on SYCL.
-            if ((w.depth == 0 || w.specularBounce) && light.Is<ImageInfiniteLight>())
+            // ImageInfiniteLight contributions for depth-0/specular rays and for
+            // one-image-light scene non-specular rays are handled on SYCL.
+            if (light.Is<ImageInfiniteLight>() &&
+                ((w.depth == 0 || w.specularBounce) || oneImageInfiniteLightLocal))
                 continue;
             if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
                 if (w.depth == 0 || w.specularBounce) {
