@@ -21,9 +21,12 @@ void WavefrontPathIntegrator::GenerateRaySamples(int wavefrontDepth, int sampleI
     if (sampler.Is<IndependentSampler>()) {
         GenerateRaySamples<IndependentSampler>(wavefrontDepth, sampleIndex);
         return;
+    } else if (sampler.Is<StratifiedSampler>()) {
+        GenerateRaySamples<StratifiedSampler>(wavefrontDepth, sampleIndex);
+        return;
     }
     LOG_FATAL("SYCL sample-generation kernel path currently supports only the "
-              "\"independent\" sampler.");
+              "\"independent\" and \"stratified\" samplers.");
 #else
     auto generateSamples = [=](auto sampler) {
         using ConcreteSampler = std::remove_reference_t<decltype(*sampler)>;
