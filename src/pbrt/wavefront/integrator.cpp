@@ -757,6 +757,7 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     const LightSampler *lightSamplerPtr = &lightSampler;
     bool uniformLightSamplerLocal = uniformLightSampler;
     bool powerLightSamplerLocal = powerLightSampler;
+    bool bvhOrExhaustiveLightSamplerLocal = bvhOrExhaustiveLightSampler;
     Float uniformLightChoicePDFLocal = uniformLightChoicePDF;
     auto syclKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
@@ -771,12 +772,17 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         Float denom = 0;
         if (w.depth == 0 || w.specularBounce) {
             denom = w.r_u.Average();
-        } else if (uniformLightSamplerLocal || powerLightSamplerLocal) {
+        } else if (uniformLightSamplerLocal || powerLightSamplerLocal ||
+                   bvhOrExhaustiveLightSamplerLocal) {
             Vector3f wi = -w.wo;
             LightSampleContext ctx = w.prevIntrCtx;
-            Float lightChoicePDF = uniformLightSamplerLocal
-                                       ? uniformLightChoicePDFLocal
-                                       : lightSamplerPtr->PMF(w.areaLight);
+            Float lightChoicePDF = 0.f;
+            if (uniformLightSamplerLocal)
+                lightChoicePDF = uniformLightChoicePDFLocal;
+            else if (powerLightSamplerLocal)
+                lightChoicePDF = lightSamplerPtr->PMF(w.areaLight);
+            else
+                lightChoicePDF = lightSamplerPtr->PMF(ctx, w.areaLight);
             Float lightPDF = lightChoicePDF * diffuse->PDF_Li(ctx, wi, true);
             SampledSpectrum r_l = w.r_l * lightPDF;
             denom = (w.r_u + r_l).Average();
@@ -801,7 +807,8 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         if (w.areaLight.Is<DiffuseAreaLight>()) {
             if (w.depth == 0 || w.specularBounce)
                 return;
-            if (uniformLightSamplerLocal || powerLightSamplerLocal)
+            if (uniformLightSamplerLocal || powerLightSamplerLocal ||
+                bvhOrExhaustiveLightSamplerLocal)
                 return;
         }
 
