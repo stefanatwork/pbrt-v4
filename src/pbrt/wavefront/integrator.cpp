@@ -575,6 +575,21 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
             if ((denom > 0) && IsFinite(denom))
                 L += w.beta * Le / denom;
         }
+        // Compute ImageInfiniteLight contribution on SYCL for depth-0/specular rays.
+        if (w.depth == 0 || w.specularBounce) {
+            for (const auto &light : *infiniteLightsPtr) {
+                if (!light.Is<ImageInfiniteLight>())
+                    continue;
+                SampledSpectrum Le = light.Cast<ImageInfiniteLight>()->Le(
+                    Ray(w.rayo, w.rayd), w.lambda);
+                if (!Le)
+                    continue;
+
+                Float denom = w.r_u.Average();
+                if ((denom > 0) && IsFinite(denom))
+                    L += w.beta * Le / denom;
+            }
+        }
         if (L) {
             L += psState->L[w.pixelIndex];
             psState->L[w.pixelIndex] = L;
@@ -596,6 +611,9 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
         for (const auto &light : *infiniteLightsPtr) {
             // UniformInfiniteLight contributions are handled by the SYCL kernel.
             if (light.Is<UniformInfiniteLight>())
+                continue;
+            // ImageInfiniteLight depth-0/specular contributions are handled on SYCL.
+            if ((w.depth == 0 || w.specularBounce) && light.Is<ImageInfiniteLight>())
                 continue;
             if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
                 if (w.depth == 0 || w.specularBounce) {

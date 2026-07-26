@@ -452,8 +452,14 @@ class DiffuseAreaLight : public LightBase {
             uv[1] = 1 - uv[1];
             for (int c = 0; c < 3; ++c)
                 rgb[c] = image.BilerpChannel(uv, c);
-            RGBIlluminantSpectrum spec(*imageColorSpace, ClampZero(rgb));
-            return scale * spec.Sample(lambda);
+            rgb = ClampZero(rgb);
+            Float rgbScale = 2 * std::max({rgb.r, rgb.g, rgb.b});
+            RGBSigmoidPolynomial rsp =
+                imageColorSpace->ToRGBCoeffs(rgbScale ? rgb / rgbScale : RGB(0, 0, 0));
+            SampledSpectrum s;
+            for (int i = 0; i < NSpectrumSamples; ++i)
+                s[i] = rgbScale * rsp(lambda[i]);
+            return scale * s * imageColorSpace->illuminant.Sample(lambda);
 
         } else
             return scale * Lemit->Sample(lambda);
@@ -630,8 +636,14 @@ class ImageInfiniteLight : public LightBase {
         RGB rgb;
         for (int c = 0; c < 3; ++c)
             rgb[c] = image.LookupNearestChannel(uv, c, WrapMode::OctahedralSphere);
-        RGBIlluminantSpectrum spec(*imageColorSpace, ClampZero(rgb));
-        return scale * spec.Sample(lambda);
+        rgb = ClampZero(rgb);
+        Float rgbScale = 2 * std::max({rgb.r, rgb.g, rgb.b});
+        RGBSigmoidPolynomial rsp =
+            imageColorSpace->ToRGBCoeffs(rgbScale ? rgb / rgbScale : RGB(0, 0, 0));
+        SampledSpectrum s;
+        for (int i = 0; i < NSpectrumSamples; ++i)
+            s[i] = rgbScale * rsp(lambda[i]);
+        return scale * s * imageColorSpace->illuminant.Sample(lambda);
     }
 
     // ImageInfiniteLight Private Members
