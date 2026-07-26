@@ -164,11 +164,11 @@ class WavefrontPathIntegrator {
     Sampler sampler;
     Camera camera;
     pstd::vector<Light> *infiniteLights;
+    pstd::vector<Float> *infiniteLightChoicePMF = nullptr;
+    bool allSceneLightsInfinite = false;
     bool allUniformInfiniteLights = false;
     bool oneImageInfiniteLight = false;
     bool onePortalImageInfiniteLight = false;
-    bool allInfiniteLightsConstantChoicePDF = false;
-    Float infiniteLightChoicePDF = 0;
     LightSampler lightSampler;
 
     int maxDepth, samplesPerPixel;
