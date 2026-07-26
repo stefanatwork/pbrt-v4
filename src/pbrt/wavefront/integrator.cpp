@@ -131,6 +131,10 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
 
         allLights.push_back(l);
     }
+    allUniformInfiniteLights =
+        !infiniteLights->empty() &&
+        std::all_of(infiniteLights->begin(), infiniteLights->end(),
+                    [](Light l) { return l.Is<UniformInfiniteLight>(); });
     LOG_VERBOSE("Done creating lights");
 
     LOG_VERBOSE("Starting to create materials");
@@ -552,10 +556,11 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     auto *escapedRayQueuePtr = escapedRayQueue;
     auto *infiniteLightsPtr = infiniteLights;
     auto *psState = &pixelSampleState;
+    bool allUniformInfiniteLightsLocal = allUniformInfiniteLights;
     auto syclUniformKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
         SampledSpectrum L(0.f);
-        if (w.depth == 0 || w.specularBounce) {
+        if (allUniformInfiniteLightsLocal || w.depth == 0 || w.specularBounce) {
             // Compute weighted radiance for escaped ray.
             for (const auto &light : *infiniteLightsPtr) {
                 if (!light.Is<UniformInfiniteLight>())
@@ -566,19 +571,6 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                     continue;
 
                 Float denom = w.r_u.Average();
-                if ((denom > 0) && IsFinite(denom))
-                    L += w.beta * Le / denom;
-            }
-        } else if (infiniteLightsPtr->size() == 1 &&
-                   (*infiniteLightsPtr)[0].Is<UniformInfiniteLight>()) {
-            // Extend SYCL coverage for one-light MIS escaped-ray case.
-            const UniformInfiniteLight *light =
-                (*infiniteLightsPtr)[0].Cast<UniformInfiniteLight>();
-            SampledSpectrum Le = light->Le(Ray(w.rayo, w.rayd), w.lambda);
-            if (Le) {
-                // For allowIncompletePDF=true, UniformInfiniteLight::PDF_Li() is zero.
-                SampledSpectrum r_l(0.f);
-                Float denom = (w.r_u + r_l).Average();
                 if ((denom > 0) && IsFinite(denom))
                     L += w.beta * Le / denom;
             }
@@ -597,10 +589,7 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     auto cpuKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
         // The SYCL kernel above already handles these subsets.
-        if (w.depth == 0 || w.specularBounce)
-            return;
-        if (infiniteLightsPtr->size() == 1 &&
-            (*infiniteLightsPtr)[0].Is<UniformInfiniteLight>())
+        if (allUniformInfiniteLightsLocal || w.depth == 0 || w.specularBounce)
             return;
 
         SampledSpectrum L(0.f);
