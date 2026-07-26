@@ -754,7 +754,9 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     auto *hitAreaLightQueuePtr = hitAreaLightQueue;
     auto *psState = &pixelSampleState;
+    const LightSampler *lightSamplerPtr = &lightSampler;
     bool uniformLightSamplerLocal = uniformLightSampler;
+    bool powerLightSamplerLocal = powerLightSampler;
     Float uniformLightChoicePDFLocal = uniformLightChoicePDF;
     auto syclKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
@@ -769,10 +771,13 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         Float denom = 0;
         if (w.depth == 0 || w.specularBounce) {
             denom = w.r_u.Average();
-        } else if (uniformLightSamplerLocal) {
+        } else if (uniformLightSamplerLocal || powerLightSamplerLocal) {
             Vector3f wi = -w.wo;
             LightSampleContext ctx = w.prevIntrCtx;
-            Float lightPDF = uniformLightChoicePDFLocal * diffuse->PDF_Li(ctx, wi, true);
+            Float lightChoicePDF = uniformLightSamplerLocal
+                                       ? uniformLightChoicePDFLocal
+                                       : lightSamplerPtr->PMF(w.areaLight);
+            Float lightPDF = lightChoicePDF * diffuse->PDF_Li(ctx, wi, true);
             SampledSpectrum r_l = w.r_l * lightPDF;
             denom = (w.r_u + r_l).Average();
         } else
@@ -790,14 +795,13 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         SYCLParallelFor("Handle emissive intersections (depth0/specular)",
                         hitAreaLightQueuePtr->Size(), syclKernel);
 
-    const LightSampler *lightSamplerPtr = &lightSampler;
     auto cpuKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
         // The SYCL kernel above already handles this subset.
         if (w.areaLight.Is<DiffuseAreaLight>()) {
             if (w.depth == 0 || w.specularBounce)
                 return;
-            if (uniformLightSamplerLocal)
+            if (uniformLightSamplerLocal || powerLightSamplerLocal)
                 return;
         }
 
