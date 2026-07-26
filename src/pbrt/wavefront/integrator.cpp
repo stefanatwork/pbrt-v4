@@ -560,20 +560,20 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     auto syclUniformKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
         SampledSpectrum L(0.f);
-        if (allUniformInfiniteLightsLocal || w.depth == 0 || w.specularBounce) {
-            // Compute weighted radiance for escaped ray.
-            for (const auto &light : *infiniteLightsPtr) {
-                if (!light.Is<UniformInfiniteLight>())
-                    continue;
-                SampledSpectrum Le = light.Cast<UniformInfiniteLight>()->Le(
-                    Ray(w.rayo, w.rayd), w.lambda);
-                if (!Le)
-                    continue;
+        // Compute contributions from UniformInfiniteLight on SYCL for all rays.
+        for (const auto &light : *infiniteLightsPtr) {
+            if (!light.Is<UniformInfiniteLight>())
+                continue;
+            SampledSpectrum Le = light.Cast<UniformInfiniteLight>()->Le(
+                Ray(w.rayo, w.rayd), w.lambda);
+            if (!Le)
+                continue;
 
-                Float denom = w.r_u.Average();
-                if ((denom > 0) && IsFinite(denom))
-                    L += w.beta * Le / denom;
-            }
+            // UniformInfiniteLight::PDF_Li(..., allowIncompletePDF=true) is zero, so
+            // escaped-ray MIS denominator contribution is r_u for all path states.
+            Float denom = w.r_u.Average();
+            if ((denom > 0) && IsFinite(denom))
+                L += w.beta * Le / denom;
         }
         if (L) {
             L += psState->L[w.pixelIndex];
@@ -588,20 +588,29 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     const LightSampler *lightSamplerPtr = &lightSampler;
     auto cpuKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
-        // The SYCL kernel above already handles these subsets.
-        if (allUniformInfiniteLightsLocal || w.depth == 0 || w.specularBounce)
+        // The SYCL kernel above already handles all-uniform scenes.
+        if (allUniformInfiniteLightsLocal)
             return;
 
         SampledSpectrum L(0.f);
         for (const auto &light : *infiniteLightsPtr) {
+            // UniformInfiniteLight contributions are handled by the SYCL kernel.
+            if (light.Is<UniformInfiniteLight>())
+                continue;
             if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
-                LightSampleContext ctx = w.prevIntrCtx;
-                Float lightChoicePDF = lightSamplerPtr->PMF(ctx, light);
-                SampledSpectrum r_l =
-                    w.r_l * lightChoicePDF * light.PDF_Li(ctx, w.rayd, true);
-                Float denom = (w.r_u + r_l).Average();
-                if ((denom > 0) && IsFinite(denom))
-                    L += w.beta * Le / denom;
+                if (w.depth == 0 || w.specularBounce) {
+                    Float denom = w.r_u.Average();
+                    if ((denom > 0) && IsFinite(denom))
+                        L += w.beta * Le / denom;
+                } else {
+                    LightSampleContext ctx = w.prevIntrCtx;
+                    Float lightChoicePDF = lightSamplerPtr->PMF(ctx, light);
+                    SampledSpectrum r_l =
+                        w.r_l * lightChoicePDF * light.PDF_Li(ctx, w.rayd, true);
+                    Float denom = (w.r_u + r_l).Average();
+                    if ((denom > 0) && IsFinite(denom))
+                        L += w.beta * Le / denom;
+                }
             }
         }
         if (L) {
