@@ -136,7 +136,8 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
         std::all_of(infiniteLights->begin(), infiniteLights->end(),
                     [](Light l) { return l.Is<UniformInfiniteLight>(); });
     oneImageInfiniteLight =
-        infiniteLights->size() == 1 && (*infiniteLights)[0].Is<ImageInfiniteLight>();
+        allLights.size() == 1 && infiniteLights->size() == 1 &&
+        (*infiniteLights)[0].Is<ImageInfiniteLight>();
     onePortalImageInfiniteLight =
         allLights.size() == 1 && infiniteLights->size() == 1 &&
         (*infiniteLights)[0].Is<PortalImageInfiniteLight>();
@@ -207,6 +208,10 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
     if (allLights.size() == 1)
         lightSamplerName = "uniform";
     lightSampler = LightSampler::Create(lightSamplerName, allLights, alloc);
+    uniformInfiniteLightsOnly = lightSamplerName == "uniform" && !allLights.empty() &&
+                                allLights.size() == infiniteLights->size();
+    if (uniformInfiniteLightsOnly)
+        uniformInfiniteLightChoicePDF = 1.f / allLights.size();
     LOG_VERBOSE("Finished creating light sampler");
 
     if (scene.integrator.name != "path" && scene.integrator.name != "volpath")
@@ -564,9 +569,15 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     bool allUniformInfiniteLightsLocal = allUniformInfiniteLights;
     bool oneImageInfiniteLightLocal = oneImageInfiniteLight;
     bool onePortalImageInfiniteLightLocal = onePortalImageInfiniteLight;
+    bool uniformInfiniteLightsOnlyLocal = uniformInfiniteLightsOnly;
+    Float uniformInfiniteLightChoicePDFLocal = uniformInfiniteLightChoicePDF;
     auto syclUniformKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
         SampledSpectrum L(0.f);
+        bool handleImageNonSpec =
+            oneImageInfiniteLightLocal || uniformInfiniteLightsOnlyLocal;
+        bool handlePortalNonSpec =
+            onePortalImageInfiniteLightLocal || uniformInfiniteLightsOnlyLocal;
         // Compute contributions from UniformInfiniteLight on SYCL for all rays.
         for (const auto &light : *infiniteLightsPtr) {
             if (!light.Is<UniformInfiniteLight>())
@@ -583,8 +594,8 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                 L += w.beta * Le / denom;
         }
         // Compute ImageInfiniteLight contribution on SYCL for depth-0/specular rays
-        // and for the one-image-light scene subset.
-        if (w.depth == 0 || w.specularBounce || oneImageInfiniteLightLocal) {
+        // and for safe non-specular subsets.
+        if (w.depth == 0 || w.specularBounce || handleImageNonSpec) {
             for (const auto &light : *infiniteLightsPtr) {
                 if (!light.Is<ImageInfiniteLight>())
                     continue;
@@ -596,10 +607,13 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                 Float denom = 0;
                 if (w.depth == 0 || w.specularBounce) {
                     denom = w.r_u.Average();
-                } else if (oneImageInfiniteLightLocal) {
+                } else if (handleImageNonSpec) {
+                    Float lightChoicePDF =
+                        uniformInfiniteLightsOnlyLocal ? uniformInfiniteLightChoicePDFLocal
+                                                       : 1.f;
                     const ImageInfiniteLight *imageLight = light.Cast<ImageInfiniteLight>();
                     SampledSpectrum r_l =
-                        w.r_l * imageLight->PDF_Li(w.prevIntrCtx, w.rayd, true);
+                        w.r_l * lightChoicePDF * imageLight->PDF_Li(w.prevIntrCtx, w.rayd, true);
                     denom = (w.r_u + r_l).Average();
                 }
                 if ((denom > 0) && IsFinite(denom))
@@ -607,8 +621,8 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
             }
         }
         // Compute PortalImageInfiniteLight contribution on SYCL for depth-0/specular rays
-        // and for the one-portal-light scene subset.
-        if (w.depth == 0 || w.specularBounce || onePortalImageInfiniteLightLocal) {
+        // and for safe non-specular subsets.
+        if (w.depth == 0 || w.specularBounce || handlePortalNonSpec) {
             for (const auto &light : *infiniteLightsPtr) {
                 if (!light.Is<PortalImageInfiniteLight>())
                     continue;
@@ -621,9 +635,12 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                 Float denom = 0;
                 if (w.depth == 0 || w.specularBounce) {
                     denom = w.r_u.Average();
-                } else if (onePortalImageInfiniteLightLocal) {
+                } else if (handlePortalNonSpec) {
+                    Float lightChoicePDF =
+                        uniformInfiniteLightsOnlyLocal ? uniformInfiniteLightChoicePDFLocal
+                                                       : 1.f;
                     SampledSpectrum r_l =
-                        w.r_l * portal->PDF_Li(w.prevIntrCtx, w.rayd, true);
+                        w.r_l * lightChoicePDF * portal->PDF_Li(w.prevIntrCtx, w.rayd, true);
                     denom = (w.r_u + r_l).Average();
                 }
                 if ((denom > 0) && IsFinite(denom))
@@ -653,14 +670,16 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
             if (light.Is<UniformInfiniteLight>())
                 continue;
             // ImageInfiniteLight contributions for depth-0/specular rays and for
-            // one-image-light scene non-specular rays are handled on SYCL.
+            // safe non-specular subsets are handled on SYCL.
             if (light.Is<ImageInfiniteLight>() &&
-                ((w.depth == 0 || w.specularBounce) || oneImageInfiniteLightLocal))
+                ((w.depth == 0 || w.specularBounce) ||
+                 oneImageInfiniteLightLocal || uniformInfiniteLightsOnlyLocal))
                 continue;
             // PortalImageInfiniteLight contributions for depth-0/specular rays and for
-            // one-portal-light scene non-specular rays are handled on SYCL.
+            // safe non-specular subsets are handled on SYCL.
             if (light.Is<PortalImageInfiniteLight>() &&
-                ((w.depth == 0 || w.specularBounce) || onePortalImageInfiniteLightLocal))
+                ((w.depth == 0 || w.specularBounce) ||
+                 onePortalImageInfiniteLightLocal || uniformInfiniteLightsOnlyLocal))
                 continue;
             if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
                 if (w.depth == 0 || w.specularBounce) {

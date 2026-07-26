@@ -167,6 +167,8 @@ class WavefrontPathIntegrator {
     bool allUniformInfiniteLights = false;
     bool oneImageInfiniteLight = false;
     bool onePortalImageInfiniteLight = false;
+    bool uniformInfiniteLightsOnly = false;
+    Float uniformInfiniteLightChoicePDF = 0;
     LightSampler lightSampler;
 
     int maxDepth, samplesPerPixel;
