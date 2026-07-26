@@ -137,6 +137,9 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
                     [](Light l) { return l.Is<UniformInfiniteLight>(); });
     oneImageInfiniteLight =
         infiniteLights->size() == 1 && (*infiniteLights)[0].Is<ImageInfiniteLight>();
+    onePortalImageInfiniteLight =
+        allLights.size() == 1 && infiniteLights->size() == 1 &&
+        (*infiniteLights)[0].Is<PortalImageInfiniteLight>();
     LOG_VERBOSE("Done creating lights");
 
     LOG_VERBOSE("Starting to create materials");
@@ -560,6 +563,7 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     auto *psState = &pixelSampleState;
     bool allUniformInfiniteLightsLocal = allUniformInfiniteLights;
     bool oneImageInfiniteLightLocal = oneImageInfiniteLight;
+    bool onePortalImageInfiniteLightLocal = onePortalImageInfiniteLight;
     auto syclUniformKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
         SampledSpectrum L(0.f);
@@ -602,17 +606,26 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
                     L += w.beta * Le / denom;
             }
         }
-        // Compute PortalImageInfiniteLight contribution on SYCL for depth-0/specular rays.
-        if (w.depth == 0 || w.specularBounce) {
+        // Compute PortalImageInfiniteLight contribution on SYCL for depth-0/specular rays
+        // and for the one-portal-light scene subset.
+        if (w.depth == 0 || w.specularBounce || onePortalImageInfiniteLightLocal) {
             for (const auto &light : *infiniteLightsPtr) {
                 if (!light.Is<PortalImageInfiniteLight>())
                     continue;
-                SampledSpectrum Le = light.Cast<PortalImageInfiniteLight>()->Le(
-                    Ray(w.rayo, w.rayd), w.lambda);
+                const PortalImageInfiniteLight *portal =
+                    light.Cast<PortalImageInfiniteLight>();
+                SampledSpectrum Le = portal->Le(Ray(w.rayo, w.rayd), w.lambda);
                 if (!Le)
                     continue;
 
-                Float denom = w.r_u.Average();
+                Float denom = 0;
+                if (w.depth == 0 || w.specularBounce) {
+                    denom = w.r_u.Average();
+                } else if (onePortalImageInfiniteLightLocal) {
+                    SampledSpectrum r_l =
+                        w.r_l * portal->PDF_Li(w.prevIntrCtx, w.rayd, true);
+                    denom = (w.r_u + r_l).Average();
+                }
                 if ((denom > 0) && IsFinite(denom))
                     L += w.beta * Le / denom;
             }
@@ -644,8 +657,10 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
             if (light.Is<ImageInfiniteLight>() &&
                 ((w.depth == 0 || w.specularBounce) || oneImageInfiniteLightLocal))
                 continue;
-            // PortalImageInfiniteLight depth-0/specular contributions are handled on SYCL.
-            if ((w.depth == 0 || w.specularBounce) && light.Is<PortalImageInfiniteLight>())
+            // PortalImageInfiniteLight contributions for depth-0/specular rays and for
+            // one-portal-light scene non-specular rays are handled on SYCL.
+            if (light.Is<PortalImageInfiniteLight>() &&
+                ((w.depth == 0 || w.specularBounce) || onePortalImageInfiniteLightLocal))
                 continue;
             if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
                 if (w.depth == 0 || w.specularBounce) {

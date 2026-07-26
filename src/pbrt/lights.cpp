@@ -1202,24 +1202,6 @@ SampledSpectrum PortalImageInfiniteLight::Phi(SampledWavelengths lambda) const {
     return scale * Area() * sumL / (image.Resolution().x * image.Resolution().y);
 }
 
-PBRT_CPU_GPU SampledSpectrum PortalImageInfiniteLight::Le(const Ray &ray,
-                                             const SampledWavelengths &lambda) const {
-    pstd::optional<Point2f> uv = ImageFromRender(Normalize(ray.d));
-    pstd::optional<Bounds2f> b = ImageBounds(ray.o);
-    if (!uv || !b || !Inside(*uv, *b))
-        return SampledSpectrum(0.f);
-    return ImageLookup(*uv, lambda);
-}
-
-PBRT_CPU_GPU SampledSpectrum PortalImageInfiniteLight::ImageLookup(
-    Point2f uv, const SampledWavelengths &lambda) const {
-    RGB rgb;
-    for (int c = 0; c < 3; ++c)
-        rgb[c] = image.LookupNearestChannel(uv, c);
-    RGBIlluminantSpectrum spec(*imageColorSpace, ClampZero(rgb));
-    return scale * spec.Sample(lambda);
-}
-
 PBRT_CPU_GPU pstd::optional<LightLiSample> PortalImageInfiniteLight::SampleLi(
     LightSampleContext ctx, Point2f u, SampledWavelengths lambda,
     bool allowIncompletePDF) const {
@@ -1244,22 +1226,6 @@ PBRT_CPU_GPU pstd::optional<LightLiSample> PortalImageInfiniteLight::SampleLi(
     SampledSpectrum L = ImageLookup(*uv, lambda);
     Point3f pl = ctx.p() + 2 * sceneRadius * wi;
     return LightLiSample(L, wi, pdf, Interaction(pl, &mediumInterface));
-}
-
-PBRT_CPU_GPU Float PortalImageInfiniteLight::PDF_Li(LightSampleContext ctx, Vector3f w,
-                                       bool allowIncompletePDF) const {
-    // Find image $(u,v)$ coordinates corresponding to direction _w_
-    Float duv_dw;
-    pstd::optional<Point2f> uv = ImageFromRender(w, &duv_dw);
-    if (!uv || duv_dw == 0)
-        return 0;
-
-    // Return PDF for sampling $(u,v)$ from reference point
-    pstd::optional<Bounds2f> b = ImageBounds(ctx.p());
-    if (!b)
-        return 0;
-    Float pdf = distribution.PDF(*uv, *b);
-    return pdf / duv_dw;
 }
 
 PBRT_CPU_GPU pstd::optional<LightLeSample> PortalImageInfiniteLight::SampleLe(

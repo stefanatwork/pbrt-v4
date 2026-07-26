@@ -602,7 +602,7 @@ class ImageInfiniteLight : public LightBase {
 
     std::string ToString() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum Le(const Ray &ray, const SampledWavelengths &lambda) const {
         Vector3f wLight = Normalize(renderFromLight.ApplyInverse(ray.d));
         Point2f uv = EqualAreaSphereToSquare(wLight);
@@ -680,8 +680,14 @@ class PortalImageInfiniteLight : public LightBase {
 
     SampledSpectrum Phi(SampledWavelengths lambda) const;
 
-    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    SampledSpectrum Le(const Ray &ray, const SampledWavelengths &lambda) const;
+    PBRT_CPU_GPU
+    SampledSpectrum Le(const Ray &ray, const SampledWavelengths &lambda) const {
+        pstd::optional<Point2f> uv = ImageFromRender(Normalize(ray.d));
+        pstd::optional<Bounds2f> b = ImageBounds(ray.o);
+        if (!uv || !b || !Inside(*uv, *b))
+            return SampledSpectrum(0.f);
+        return ImageLookup(*uv, lambda);
+    }
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLiSample> SampleLi(LightSampleContext ctx, Point2f u,
@@ -689,7 +695,20 @@ class PortalImageInfiniteLight : public LightBase {
                                            bool allowIncompletePDF) const;
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const;
+    Float PDF_Li(LightSampleContext ctx, Vector3f w, bool allowIncompletePDF) const {
+        // Find image $(u,v)$ coordinates corresponding to direction _w_
+        Float duv_dw;
+        pstd::optional<Point2f> uv = ImageFromRender(w, &duv_dw);
+        if (!uv || duv_dw == 0)
+            return 0;
+
+        // Return PDF for sampling $(u,v)$ from reference point
+        pstd::optional<Bounds2f> b = ImageBounds(ctx.p());
+        if (!b)
+            return 0;
+        Float pdf = distribution.PDF(*uv, *b);
+        return pdf / duv_dw;
+    }
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,
@@ -709,7 +728,19 @@ class PortalImageInfiniteLight : public LightBase {
   private:
     // PortalImageInfiniteLight Private Methods
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    SampledSpectrum ImageLookup(Point2f uv, const SampledWavelengths &lambda) const;
+    SampledSpectrum ImageLookup(Point2f uv, const SampledWavelengths &lambda) const {
+        RGB rgb;
+        for (int c = 0; c < 3; ++c)
+            rgb[c] = image.LookupNearestChannel(uv, c);
+        rgb = ClampZero(rgb);
+        Float rgbScale = 2 * std::max({rgb.r, rgb.g, rgb.b});
+        RGBSigmoidPolynomial rsp =
+            imageColorSpace->ToRGBCoeffs(rgbScale ? rgb / rgbScale : RGB(0, 0, 0));
+        SampledSpectrum s;
+        for (int i = 0; i < NSpectrumSamples; ++i)
+            s[i] = rgbScale * rsp(lambda[i]);
+        return scale * s * imageColorSpace->illuminant.Sample(lambda);
+    }
 
     PBRT_CPU_GPU
     pstd::optional<Point2f> ImageFromRender(Vector3f wRender,
