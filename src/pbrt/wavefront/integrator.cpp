@@ -754,24 +754,34 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     auto *hitAreaLightQueuePtr = hitAreaLightQueue;
     auto *psState = &pixelSampleState;
+    bool uniformLightSamplerLocal = uniformLightSampler;
+    Float uniformLightChoicePDFLocal = uniformLightChoicePDF;
     auto syclKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
-        if (!(w.depth == 0 || w.specularBounce))
-            return;
         if (!w.areaLight.Is<DiffuseAreaLight>())
             return;
 
-        SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
+        const DiffuseAreaLight *diffuse = w.areaLight.Cast<DiffuseAreaLight>();
+        SampledSpectrum Le = diffuse->L(w.p, w.n, w.uv, w.wo, w.lambda);
         if (!Le)
             return;
 
-        SampledSpectrum L(0.f);
-        Float denom = w.r_u.Average();
-        if ((denom > 0) && IsFinite(denom))
-            L = w.beta * Le / denom;
-        if (!L)
+        Float denom = 0;
+        if (w.depth == 0 || w.specularBounce) {
+            denom = w.r_u.Average();
+        } else if (uniformLightSamplerLocal) {
+            Vector3f wi = -w.wo;
+            LightSampleContext ctx = w.prevIntrCtx;
+            Float lightPDF = uniformLightChoicePDFLocal * diffuse->PDF_Li(ctx, wi, true);
+            SampledSpectrum r_l = w.r_l * lightPDF;
+            denom = (w.r_u + r_l).Average();
+        } else
             return;
 
+        if (!(denom > 0) || !IsFinite(denom))
+            return;
+
+        SampledSpectrum L = w.beta * Le / denom;
         L += psState->L[w.pixelIndex];
         psState->L[w.pixelIndex] = L;
     };
@@ -784,8 +794,12 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     auto cpuKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
         // The SYCL kernel above already handles this subset.
-        if ((w.depth == 0 || w.specularBounce) && w.areaLight.Is<DiffuseAreaLight>())
-            return;
+        if (w.areaLight.Is<DiffuseAreaLight>()) {
+            if (w.depth == 0 || w.specularBounce)
+                return;
+            if (uniformLightSamplerLocal)
+                return;
+        }
 
         SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
         if (!Le)
