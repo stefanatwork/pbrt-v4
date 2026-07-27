@@ -117,63 +117,6 @@ std::string LightBounds::ToString() const {
                         bounds, w, phi, cosTheta_o, cosTheta_e, twoSided);
 }
 
-// LightBounds Method Definitions
-PBRT_CPU_GPU Float LightBounds::Importance(Point3f p, Normal3f n) const {
-    // Return importance for light bounds at reference point
-    // Compute clamped squared distance to reference point
-    Point3f pc = (bounds.pMin + bounds.pMax) / 2;
-    Float d2 = DistanceSquared(p, pc);
-    d2 = std::max(d2, Length(bounds.Diagonal()) / 2);
-
-    // Define cosine and sine clamped subtraction lambdas
-    auto cosSubClamped = [](Float sinTheta_a, Float cosTheta_a, Float sinTheta_b,
-                            Float cosTheta_b) -> Float {
-        if (cosTheta_a > cosTheta_b)
-            return 1;
-        return cosTheta_a * cosTheta_b + sinTheta_a * sinTheta_b;
-    };
-
-    auto sinSubClamped = [](Float sinTheta_a, Float cosTheta_a, Float sinTheta_b,
-                            Float cosTheta_b) -> Float {
-        if (cosTheta_a > cosTheta_b)
-            return 0;
-        return sinTheta_a * cosTheta_b - cosTheta_a * sinTheta_b;
-    };
-
-    // Compute sine and cosine of angle to vector _w_, $\theta_\roman{w}$
-    Vector3f wi = Normalize(p - pc);
-    Float cosTheta_w = Dot(Vector3f(w), wi);
-    if (twoSided)
-        cosTheta_w = std::abs(cosTheta_w);
-    Float sinTheta_w = SafeSqrt(1 - Sqr(cosTheta_w));
-
-    // Compute $\cos\,\theta_\roman{\+b}$ for reference point
-    Float cosTheta_b = BoundSubtendedDirections(bounds, p).cosTheta;
-    Float sinTheta_b = SafeSqrt(1 - Sqr(cosTheta_b));
-
-    // Compute $\cos\,\theta'$ and test against $\cos\,\theta_\roman{e}$
-    Float sinTheta_o = SafeSqrt(1 - Sqr(cosTheta_o));
-    Float cosTheta_x = cosSubClamped(sinTheta_w, cosTheta_w, sinTheta_o, cosTheta_o);
-    Float sinTheta_x = sinSubClamped(sinTheta_w, cosTheta_w, sinTheta_o, cosTheta_o);
-    Float cosThetap = cosSubClamped(sinTheta_x, cosTheta_x, sinTheta_b, cosTheta_b);
-    if (cosThetap <= cosTheta_e)
-        return 0;
-
-    // Return final importance at reference point
-    Float importance = phi * cosThetap / d2;
-    DCHECK_GE(importance, -1e-3);
-    // Account for $\cos\theta_\roman{i}$ in importance at surfaces
-    if (n != Normal3f(0, 0, 0)) {
-        Float cosTheta_i = AbsDot(wi, n);
-        Float sinTheta_i = SafeSqrt(1 - Sqr(cosTheta_i));
-        Float cosThetap_i = cosSubClamped(sinTheta_i, cosTheta_i, sinTheta_b, cosTheta_b);
-        importance *= cosThetap_i;
-    }
-
-    importance = std::max<Float>(importance, 0);
-    return importance;
-}
-
 // PointLight Method Definitions
 SampledSpectrum PointLight::Phi(SampledWavelengths lambda) const {
     return 4 * Pi * scale * I->Sample(lambda);

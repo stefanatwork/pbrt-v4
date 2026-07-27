@@ -410,10 +410,51 @@ class ExhaustiveLightSampler {
     ExhaustiveLightSampler(pstd::span<const Light> lights, Allocator alloc);
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    pstd::optional<SampledLight> Sample(const LightSampleContext &ctx, Float u) const;
+    pstd::optional<SampledLight> Sample(const LightSampleContext &ctx, Float u) const {
+        Float pInfinite = Float(infiniteLights.size()) /
+                          Float(infiniteLights.size() + (!lightBounds.empty() ? 1 : 0));
+
+        // Note: shared with BVH light sampler...
+        if (u < pInfinite) {
+            u /= pInfinite;
+            int index =
+                std::min<int>(u * infiniteLights.size(), infiniteLights.size() - 1);
+            Float pdf = pInfinite * 1.f / infiniteLights.size();
+            return SampledLight{infiniteLights[index], pdf};
+        } else {
+            u = std::min<Float>((u - pInfinite) / (1 - pInfinite), OneMinusEpsilon);
+
+            uint64_t seed = MixBits(FloatToBits(u));
+            WeightedReservoirSampler<Light> wrs(seed);
+
+            for (size_t i = 0; i < boundedLights.size(); ++i)
+                wrs.Add(boundedLights[i], lightBounds[i].Importance(ctx.p(), ctx.n));
+
+            if (!wrs.HasSample())
+                return {};
+
+            Float pdf = (1.f - pInfinite) * wrs.SampleProbability();
+            return SampledLight{wrs.GetSample(), pdf};
+        }
+    }
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    Float PMF(const LightSampleContext &ctx, Light light) const;
+    Float PMF(const LightSampleContext &ctx, Light light) const {
+        if (!lightToBoundedIndex.HasKey(light))
+            return 1.f / (infiniteLights.size() + (!lightBounds.empty() ? 1 : 0));
+
+        Float importanceSum = 0;
+        Float lightImportance = 0;
+        for (size_t i = 0; i < boundedLights.size(); ++i) {
+            Float importance = lightBounds[i].Importance(ctx.p(), ctx.n);
+            importanceSum += importance;
+            if (light == boundedLights[i])
+                lightImportance = importance;
+        }
+        Float pInfinite = Float(infiniteLights.size()) /
+                          Float(infiniteLights.size() + (!lightBounds.empty() ? 1 : 0));
+        return lightImportance / importanceSum * (1. - pInfinite);
+    }
 
     PBRT_CPU_GPU
     pstd::optional<SampledLight> Sample(Float u) const {

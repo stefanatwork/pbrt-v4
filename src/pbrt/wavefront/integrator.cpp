@@ -757,6 +757,7 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     const LightSampler *lightSamplerPtr = &lightSampler;
     bool uniformLightSamplerLocal = uniformLightSampler;
     bool powerLightSamplerLocal = powerLightSampler;
+    bool bvhOrExhaustiveLightSamplerLocal = bvhOrExhaustiveLightSampler;
     Float uniformLightChoicePDFLocal = uniformLightChoicePDF;
     auto syclKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
@@ -777,6 +778,8 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
                 lightChoicePDF = uniformLightChoicePDFLocal;
             else if (powerLightSamplerLocal)
                 lightChoicePDF = lightSamplerPtr->PMF(w.areaLight);
+            else if (bvhOrExhaustiveLightSamplerLocal)
+                lightChoicePDF = lightSamplerPtr->PMF(w.prevIntrCtx, w.areaLight);
             else
                 return;
 
@@ -806,7 +809,8 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
         if (w.areaLight.Is<DiffuseAreaLight>() &&
             (w.depth == 0 || w.specularBounce ||
-             uniformLightSamplerLocal || powerLightSamplerLocal))
+             uniformLightSamplerLocal || powerLightSamplerLocal ||
+             bvhOrExhaustiveLightSamplerLocal))
             return;
 
         SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
