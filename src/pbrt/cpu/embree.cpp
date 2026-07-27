@@ -407,7 +407,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 ErrorExit("Failed to create Embree user geometry");
             }
 #if defined(PBRT_BUILD_SYCL_BACKEND)
-            syclTraversalSupported = false;
+            syclFeatureMask = RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_USER_GEOMETRY);
 #endif
 
             rtcSetGeometryUserPrimitiveCount(rtcGeom, 1);
