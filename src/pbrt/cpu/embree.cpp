@@ -628,6 +628,14 @@ bool EmbreeAccelerationStructure::IntersectP(const Ray &ray, Float tMax) const {
     return rtcRay.tfar < 0;
 }
 
+const Primitive *EmbreeAccelerationStructure::GetPrimitiveForGeomID(
+    unsigned int geomID) const {
+    auto iter = geomIDToIndex.find(geomID);
+    if (iter == geomIDToIndex.end())
+        return nullptr;
+    return &geometries[iter->second].primitive;
+}
+
 // EmbreeAggregate Method Definitions
 
 EmbreeAggregate::EmbreeAggregate(std::vector<Primitive> prims)
@@ -676,6 +684,12 @@ bool EmbreeAggregate::IntersectP(const Ray &ray, Float tMax) const {
     }
 
     return accelStructure->IntersectP(ray, tMax);
+}
+
+const Primitive *EmbreeAggregate::GetPrimitiveForGeomID(unsigned int geomID) const {
+    if (!accelStructure)
+        return nullptr;
+    return accelStructure->GetPrimitiveForGeomID(geomID);
 }
 
 #if defined(PBRT_BUILD_SYCL_BACKEND)

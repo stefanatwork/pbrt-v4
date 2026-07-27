@@ -70,7 +70,9 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
             // (non-triangle primitives: spheres, bilinear patches, etc.)
             int *needsCPUHit = pbrt_sycl::malloc_shared<int>(nRays, queue);
             Float *candidateTMax = pbrt_sycl::malloc_shared<Float>(nRays, queue);
-            if (!rayHits || !needsCPUHit || !candidateTMax)
+            unsigned int *fallbackGeomID =
+                pbrt_sycl::malloc_shared<unsigned int>(nRays, queue);
+            if (!rayHits || !needsCPUHit || !candidateTMax || !fallbackGeomID)
                 LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
 
             // Phase 1 (GPU): Embree SYCL traversal.
@@ -103,6 +105,7 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                     EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
                     needsCPUHit[index] = 0;
                     candidateTMax[index] = Infinity;
+                    fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
                     return;
                 }
 
@@ -135,24 +138,33 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 }
 
                 if (!handled) {
-                    // Non-triangle primitive: fall back to CPU BVH re-traversal.
+                    // Non-triangle primitive: finish on CPU using the exact
+                    // Embree-hit primitive, avoiding full BVH re-traversal.
                     needsCPUHit[index] = 1;
+                    fallbackGeomID[index] = rayhit.hit.geomID;
                     candidateTMax[index] =
                         Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f;
                 } else {
                     needsCPUHit[index] = 0;
                     candidateTMax[index] = Infinity;
+                    fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
                 }
             });
 
-            // Phase 3 (CPU): handle non-triangle primitives that needed BVH fallback.
+            // Phase 3 (CPU): handle non-triangle primitives from geomID mapping.
             ParallelFor(0, nRays, [=](int index) {
                 if (!needsCPUHit[index])
                     return;
 
                 const RayWorkItem r = (*rayQueue)[index];
-                pstd::optional<ShapeIntersection> si =
-                    aggregate.Intersect(r.ray, candidateTMax[index]);
+                pstd::optional<ShapeIntersection> si;
+                if (fallbackGeomID[index] != RTC_INVALID_GEOMETRY_ID) {
+                    if (const Primitive *prim =
+                            embree->GetPrimitiveForGeomID(fallbackGeomID[index]))
+                        si = prim->Intersect(r.ray, candidateTMax[index]);
+                }
+                if (!si)
+                    si = aggregate.Intersect(r.ray, candidateTMax[index]);
                 if (!si)
                     EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
                 else
@@ -165,6 +177,7 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
             pbrt_sycl::free(rayHits, queue);
             pbrt_sycl::free(needsCPUHit, queue);
             pbrt_sycl::free(candidateTMax, queue);
+            pbrt_sycl::free(fallbackGeomID, queue);
             return;
         }
     }

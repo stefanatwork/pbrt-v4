@@ -65,6 +65,7 @@ class EmbreeAccelerationStructure {
 
     pstd::optional<ShapeIntersection> Intersect(const Ray &ray, Float tMax) const;
     bool IntersectP(const Ray &ray, Float tMax) const;
+    const Primitive *GetPrimitiveForGeomID(unsigned int geomID) const;
 #if defined(PBRT_BUILD_SYCL_BACKEND)
     bool HasSYCLGPUTraversal() const {
         return syclTraversable != nullptr && syclTraversalSupported;
@@ -106,6 +107,7 @@ class EmbreeAggregate {
     Bounds3f Bounds() const;
     pstd::optional<ShapeIntersection> Intersect(const Ray &ray, Float tMax) const;
     bool IntersectP(const Ray &ray, Float tMax) const;
+    const Primitive *GetPrimitiveForGeomID(unsigned int geomID) const;
 #if defined(PBRT_BUILD_SYCL_BACKEND)
     bool HasSYCLGPUTraversal() const;
     RTCTraversable GetSYCLTraversable() const;
