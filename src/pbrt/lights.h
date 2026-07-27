@@ -469,6 +469,9 @@ class DiffuseAreaLight : public LightBase {
     bool HasImage() const { return bool(image); }
 
     PBRT_CPU_GPU
+    Float SurfaceArea() const { return area; }
+
+    PBRT_CPU_GPU
     SampledSpectrum LNoImage(Point3f p, Normal3f n, Point2f uv, Vector3f w,
                              const SampledWavelengths &lambda) const {
         if (image)
