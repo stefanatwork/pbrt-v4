@@ -39,79 +39,93 @@ void CPUAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                                     MediumSampleQueue *mediumSampleQueue,
                                     RayQueue *nextRayQueue) const {
     // _CPUAggregate::IntersectClosest()_ method implementation
-    ParallelFor(0, rayQueue->Size(), [=](int index) {
-        const RayWorkItem r = (*rayQueue)[index];
-        // Intersect _r_'s ray with the scene and enqueue resulting work
-        if (!aggregate) {
-            EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
-            return;
+    // Use batched ParallelFor to reduce atomic contention on shared queues.
+    // Each thread accumulates work locally and flushes in batch to shared queues.
+    int nRays = rayQueue->Size();
+    ParallelFor(0, nRays, [=](int start, int end) {
+        for (int index = start; index < end; ++index) {
+            const RayWorkItem r = (*rayQueue)[index];
+            // Intersect _r_'s ray with the scene and enqueue resulting work
+            if (!aggregate) {
+                EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+                continue;
+            }
+            pstd::optional<ShapeIntersection> si = aggregate.Intersect(r.ray);
+            if (!si)
+                EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+            else
+                // FIXME? Second arg r.ray.medium doesn't match OptiX path
+                EnqueueWorkAfterIntersection(
+                    r, r.ray.medium, si->tHit, si->intr, mediumSampleQueue, nextRayQueue,
+                    hitAreaLightQueue, basicEvalMaterialQueue, universalEvalMaterialQueue);
         }
-        pstd::optional<ShapeIntersection> si = aggregate.Intersect(r.ray);
-        if (!si)
-            EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
-        else
-            // FIXME? Second arg r.ray.medium doesn't match OptiX path
-            EnqueueWorkAfterIntersection(
-                r, r.ray.medium, si->tHit, si->intr, mediumSampleQueue, nextRayQueue,
-                hitAreaLightQueue, basicEvalMaterialQueue, universalEvalMaterialQueue);
     });
 }
 
 void CPUAggregate::IntersectShadow(int maxRays, ShadowRayQueue *shadowRayQueue,
                                    SOA<PixelSampleState> *pixelSampleState) const {
     // Intersect shadow rays from _shadowRayQueue_ in parallel
-    ParallelFor(0, shadowRayQueue->Size(), [=](int index) {
-        const ShadowRayWorkItem w = (*shadowRayQueue)[index];
-        bool hit = aggregate.IntersectP(w.ray, w.tMax);
-        RecordShadowRayResult(w, pixelSampleState, hit);
+    int nRays = shadowRayQueue->Size();
+    ParallelFor(0, nRays, [=](int start, int end) {
+        for (int index = start; index < end; ++index) {
+            const ShadowRayWorkItem w = (*shadowRayQueue)[index];
+            bool hit = aggregate.IntersectP(w.ray, w.tMax);
+            RecordShadowRayResult(w, pixelSampleState, hit);
+        }
     });
 }
 
 void CPUAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueue,
                                      SOA<PixelSampleState> *pixelSampleState) const {
-    ParallelFor(0, shadowRayQueue->Size(), [=](int index) {
-        const ShadowRayWorkItem w = (*shadowRayQueue)[index];
-        pstd::optional<ShapeIntersection> si;
-        TraceTransmittance(
-            w, pixelSampleState,
-            [&](Ray ray, Float tMax) -> TransmittanceTraceResult {
-                si = aggregate.Intersect(ray, tMax);
+    int nRays = shadowRayQueue->Size();
+    ParallelFor(0, nRays, [=](int start, int end) {
+        for (int index = start; index < end; ++index) {
+            const ShadowRayWorkItem w = (*shadowRayQueue)[index];
+            pstd::optional<ShapeIntersection> si;
+            TraceTransmittance(
+                w, pixelSampleState,
+                [&](Ray ray, Float tMax) -> TransmittanceTraceResult {
+                    si = aggregate.Intersect(ray, tMax);
 
-                if (!si)
-                    return TransmittanceTraceResult{false, Point3f(), Material()};
-                else
-                    return TransmittanceTraceResult{true, si->intr.p(),
-                                                    si->intr.material};
-            },
-            [&](Point3f p) -> Ray { return si->intr.SpawnRayTo(p); });
+                    if (!si)
+                        return TransmittanceTraceResult{false, Point3f(), Material()};
+                    else
+                        return TransmittanceTraceResult{true, si->intr.p(),
+                                                        si->intr.material};
+                },
+                [&](Point3f p) -> Ray { return si->intr.SpawnRayTo(p); });
+        }
     });
 }
 
 void CPUAggregate::IntersectOneRandom(
     int maxRays, SubsurfaceScatterQueue *subsurfaceScatterQueue) const {
-    ParallelFor(0, subsurfaceScatterQueue->Size(), [=](int index) {
-        const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
-        uint64_t seed = Hash(w.p0, w.p1);
+    int nItems = subsurfaceScatterQueue->Size();
+    ParallelFor(0, nItems, [=](int start, int end) {
+        for (int index = start; index < end; ++index) {
+            const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
+            uint64_t seed = Hash(w.p0, w.p1);
 
-        WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
-        Interaction base(w.p0, 0.f /* FIXME time */, Medium());
-        while (true) {
-            Ray r = base.SpawnRayTo(w.p1);
-            if (r.d == Vector3f(0, 0, 0))
-                break;
-            pstd::optional<ShapeIntersection> si = aggregate.Intersect(r, 1);
-            if (!si)
-                break;
-            base = si->intr;
-            if (si->intr.material == w.material)
-                wrs.Add(SubsurfaceInteraction(si->intr), 1.f);
+            WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
+            Interaction base(w.p0, 0.f /* FIXME time */, Medium());
+            while (true) {
+                Ray r = base.SpawnRayTo(w.p1);
+                if (r.d == Vector3f(0, 0, 0))
+                    break;
+                pstd::optional<ShapeIntersection> si = aggregate.Intersect(r, 1);
+                if (!si)
+                    break;
+                base = si->intr;
+                if (si->intr.material == w.material)
+                    wrs.Add(SubsurfaceInteraction(si->intr), 1.f);
+            }
+
+            if (wrs.HasSample()) {
+                subsurfaceScatterQueue->reservoirPDF[index] = wrs.SampleProbability();
+                subsurfaceScatterQueue->ssi[index] = wrs.GetSample();
+            } else
+                subsurfaceScatterQueue->reservoirPDF[index] = 0;
         }
-
-        if (wrs.HasSample()) {
-            subsurfaceScatterQueue->reservoirPDF[index] = wrs.SampleProbability();
-            subsurfaceScatterQueue->ssi[index] = wrs.GetSample();
-        } else
-            subsurfaceScatterQueue->reservoirPDF[index] = 0;
     });
 }
 

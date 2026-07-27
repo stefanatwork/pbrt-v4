@@ -125,6 +125,26 @@ class WorkQueue : public SOA<WorkItem> {
 #endif
     }
 
+    // AllocateBatch for reducing atomic contention: allocate multiple slots at once
+    PBRT_CPU_GPU
+    int AllocateBatch(int count) {
+#if defined(__SYCL_DEVICE_ONLY__) && PBRT_HAVE_SYCL_HEADERS
+        pbrt_sycl::atomic_ref<int, pbrt_sycl::memory_order::relaxed,
+                              pbrt_sycl::memory_scope::device,
+                              pbrt_sycl::access::address_space::generic_space>
+            atomicSize(size);
+        return atomicSize.fetch_add(count);
+#elif defined(PBRT_IS_GPU_CODE)
+#ifdef PBRT_USE_LEGACY_CUDA_ATOMICS
+        return atomicAdd(&size, count);
+#else
+        return size.fetch_add(count, cuda::std::memory_order_relaxed);
+#endif
+#else
+        return __atomic_fetch_add(&size, count, __ATOMIC_RELAXED);
+#endif
+    }
+
   private:
     // WorkQueue Private Members
 #if defined(PBRT_IS_GPU_CODE)
