@@ -254,39 +254,163 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
             auto &queue = GetSYCLQueue();
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+            const SyclGPUHitInfo *gpuHitInfo = embree->GetGPUHitInfoTable();
+            int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
             int *needsCPUTrace = pbrt_sycl::malloc_shared<int>(nRays, queue);
             if (!needsCPUTrace)
                 LOG_FATAL("Unable to allocate SYCL shared buffer for shadow-tr traversal.");
 
-            SYCLParallelFor("SYCL IntersectShadowTr (vacuum)", nRays, [=](int index) {
+            SYCLParallelFor("SYCL IntersectShadowTr", nRays, [=](int index) {
                 const ShadowRayWorkItem w = (*shadowRayQueue)[index];
-                if (w.ray.medium) {
+                if (!w.ray.medium) {
+                    RTCRay rtcRay;
+                    rtcRay.org_x = w.ray.o.x;
+                    rtcRay.org_y = w.ray.o.y;
+                    rtcRay.org_z = w.ray.o.z;
+                    rtcRay.dir_x = w.ray.d.x;
+                    rtcRay.dir_y = w.ray.d.y;
+                    rtcRay.dir_z = w.ray.d.z;
+                    rtcRay.tnear = ShadowEpsilon;
+                    rtcRay.tfar = w.tMax;
+                    rtcRay.mask = 0xFFFFFFFF;
+                    rtcRay.flags = 0;
+                    rtcRay.time = w.ray.time;
+                    rtcRay.id = 0;
+
+                    RTCOccludedArguments args;
+                    rtcInitOccludedArguments(&args);
+                    args.feature_mask = featureMask;
+                    rtcTraversableOccluded1(traversable, &rtcRay, &args);
+
+                    bool hit = rtcRay.tfar < 0;
+                    RecordShadowRayResult(w, pixelSampleState, hit);
+                    needsCPUTrace[index] = 0;
+                    return;
+                }
+
+                bool cpuFallback = false;
+                SampledWavelengths lambda = w.lambda;
+                SampledSpectrum Ld = w.Ld;
+                Ray ray = w.ray;
+                Float tMax = w.tMax;
+                Point3f pLight = ray(tMax);
+                RNG rng(Hash(ray.o), Hash(ray.d));
+                SampledSpectrum T_ray(1.f), r_u(1.f), r_l(1.f);
+                Ray nextRay;
+
+                while (ray.d != Vector3f(0, 0, 0)) {
+                    RTCRayHit rayhit;
+                    rayhit.ray.org_x = ray.o.x;
+                    rayhit.ray.org_y = ray.o.y;
+                    rayhit.ray.org_z = ray.o.z;
+                    rayhit.ray.dir_x = ray.d.x;
+                    rayhit.ray.dir_y = ray.d.y;
+                    rayhit.ray.dir_z = ray.d.z;
+                    rayhit.ray.tnear = ShadowEpsilon;
+                    rayhit.ray.tfar = tMax;
+                    rayhit.ray.mask = 0xFFFFFFFF;
+                    rayhit.ray.flags = 0;
+                    rayhit.ray.time = ray.time;
+                    rayhit.ray.id = 0;
+                    rayhit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+                    rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
+                    rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
+
+                    RTCIntersectArguments iargs;
+                    rtcInitIntersectArguments(&iargs);
+                    iargs.feature_mask = featureMask;
+                    rtcTraversableIntersect1(traversable, &rayhit, &iargs);
+
+                    bool hit = (rayhit.hit.geomID != RTC_INVALID_GEOMETRY_ID);
+                    Material hitMaterial;
+                    Point3f pHit;
+
+                    if (hit) {
+                        if (!gpuHitInfo || (int)rayhit.hit.geomID >= gpuHitInfoSize ||
+                            gpuHitInfo[rayhit.hit.geomID].type !=
+                                SyclGPUHitInfo::Type::NativeTriangle) {
+                            cpuFallback = true;
+                            break;
+                        }
+                        const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
+                        if (!hi.triMesh) {
+                            cpuFallback = true;
+                            break;
+                        }
+
+                        float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
+                        float b0 = 1.f - b1 - b2;
+                        TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
+                        SurfaceInteraction intr = Triangle::InteractionFromIntersection(
+                            hi.triMesh, hi.triIndex, ti, ray.time, -ray.d);
+                        intr.material = hi.material;
+                        if (hi.hasMediumTransition)
+                            intr.mediumInterface = &hi.mediumInterface;
+                        hitMaterial = intr.material;
+                        pHit = intr.p();
+                        nextRay = intr.SpawnRayTo(pLight);
+                    }
+
+                    if (hit && hitMaterial) {
+                        T_ray = SampledSpectrum(0.f);
+                        break;
+                    }
+
+                    Float tEnd =
+                        !hit ? tMax : (Distance(ray.o, Point3f(pHit)) / Length(ray.d));
+                    SampledSpectrum T_maj = SampleT_maj(
+                        ray, tEnd, rng.Uniform<Float>(), rng, lambda,
+                        [&](Point3f p, MediumProperties mp, SampledSpectrum sigma_maj,
+                            SampledSpectrum T_maj) {
+                            SampledSpectrum sigma_n =
+                                ClampZero(sigma_maj - mp.sigma_a - mp.sigma_s);
+                            Float pr = T_maj[0] * sigma_maj[0];
+                            T_ray *= T_maj * sigma_n / pr;
+                            r_l *= T_maj * sigma_maj / pr;
+                            r_u *= T_maj * sigma_n / pr;
+
+                            Float rrDenom = (r_l + r_u).Average();
+                            if (!(rrDenom > 0) || !IsFinite(rrDenom)) {
+                                T_ray = SampledSpectrum(0.f);
+                                return false;
+                            }
+                            SampledSpectrum Tr = T_ray / rrDenom;
+                            if (Tr.MaxComponentValue() < 0.05f) {
+                                Float q = 0.75f;
+                                if (rng.Uniform<Float>() < q)
+                                    T_ray = SampledSpectrum(0.f);
+                                else
+                                    T_ray /= 1 - q;
+                            }
+                            return bool(T_ray);
+                        });
+                    if (!(T_maj[0] > 0) || !IsFinite(T_maj[0])) {
+                        T_ray = SampledSpectrum(0.f);
+                        break;
+                    }
+                    T_ray *= T_maj / T_maj[0];
+                    r_l *= T_maj / T_maj[0];
+                    r_u *= T_maj / T_maj[0];
+
+                    if (!hit || !T_ray)
+                        break;
+                    ray = nextRay;
+                }
+
+                if (cpuFallback) {
                     needsCPUTrace[index] = 1;
                     return;
                 }
 
-                RTCRay rtcRay;
-                rtcRay.org_x = w.ray.o.x;
-                rtcRay.org_y = w.ray.o.y;
-                rtcRay.org_z = w.ray.o.z;
-                rtcRay.dir_x = w.ray.d.x;
-                rtcRay.dir_y = w.ray.d.y;
-                rtcRay.dir_z = w.ray.d.z;
-                rtcRay.tnear = ShadowEpsilon;
-                rtcRay.tfar = w.tMax;
-                rtcRay.mask = 0xFFFFFFFF;
-                rtcRay.flags = 0;
-                rtcRay.time = w.ray.time;
-                rtcRay.id = 0;
-
-                RTCOccludedArguments args;
-                rtcInitOccludedArguments(&args);
-                args.feature_mask = featureMask;
-                rtcTraversableOccluded1(traversable, &rtcRay, &args);
-
-                bool hit = rtcRay.tfar < 0;
-                RecordShadowRayResult(w, pixelSampleState, hit);
+                if (T_ray) {
+                    Float trDenom = (w.r_u * r_u + w.r_l * r_l).Average();
+                    if (trDenom > 0 && IsFinite(trDenom)) {
+                        Ld *= T_ray / trDenom;
+                        SampledSpectrum Lpixel = pixelSampleState->L[w.pixelIndex];
+                        pixelSampleState->L[w.pixelIndex] = Lpixel + Ld;
+                    }
+                }
                 needsCPUTrace[index] = 0;
             });
 
