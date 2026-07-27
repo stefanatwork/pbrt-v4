@@ -348,7 +348,12 @@ void SyclAggregate::IntersectOneRandom(
             int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
             int *needsCPUTrace = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            if (!needsCPUTrace)
+            Point3f *fallbackBaseP = pbrt_sycl::malloc_shared<Point3f>(nRays, queue);
+            Normal3f *fallbackBaseN = pbrt_sycl::malloc_shared<Normal3f>(nRays, queue);
+            WeightedReservoirSampler<SubsurfaceInteraction> *fallbackWRS =
+                pbrt_sycl::malloc_shared<WeightedReservoirSampler<SubsurfaceInteraction>>(
+                    nRays, queue);
+            if (!needsCPUTrace || !fallbackBaseP || !fallbackBaseN || !fallbackWRS)
                 LOG_FATAL("Unable to allocate SYCL shared buffer for subsurface traversal.");
 
             SYCLParallelFor("SYCL IntersectOneRandom", nRays, [=](int index) {
@@ -418,6 +423,9 @@ void SyclAggregate::IntersectOneRandom(
 
                 if (cpuFallback) {
                     needsCPUTrace[index] = 1;
+                    fallbackBaseP[index] = base.p();
+                    fallbackBaseN[index] = base.n;
+                    fallbackWRS[index].Copy(wrs);
                     return;
                 }
 
@@ -434,10 +442,9 @@ void SyclAggregate::IntersectOneRandom(
                     return;
 
                 const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
-                uint64_t seed = Hash(w.p0, w.p1);
-
-                WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
-                Interaction base(w.p0, 0.f /* FIXME time */, Medium());
+                WeightedReservoirSampler<SubsurfaceInteraction> wrs;
+                wrs.Copy(fallbackWRS[index]);
+                Interaction base(fallbackBaseP[index], fallbackBaseN[index]);
                 while (true) {
                     Ray r = base.SpawnRayTo(w.p1);
                     if (r.d == Vector3f(0, 0, 0))
@@ -458,6 +465,9 @@ void SyclAggregate::IntersectOneRandom(
             });
 
             pbrt_sycl::free(needsCPUTrace, queue);
+            pbrt_sycl::free(fallbackBaseP, queue);
+            pbrt_sycl::free(fallbackBaseN, queue);
+            pbrt_sycl::free(fallbackWRS, queue);
             return;
         }
     }
