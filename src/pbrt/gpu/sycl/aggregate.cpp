@@ -72,12 +72,18 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
             Float *candidateTMax = pbrt_sycl::malloc_shared<Float>(nRays, queue);
             unsigned int *fallbackGeomID =
                 pbrt_sycl::malloc_shared<unsigned int>(nRays, queue);
-            if (!rayHits || !needsCPUHit || !candidateTMax || !fallbackGeomID)
+            ShapeIntersection *userHits =
+                pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
+            int *userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
+            if (!rayHits || !needsCPUHit || !candidateTMax || !fallbackGeomID ||
+                !userHits || !userHitValid)
                 LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
+            embree->SetSYCLUserHitBuffers(userHits, userHitValid, nRays);
 
             // Phase 1 (GPU): Embree SYCL traversal.
             SYCLParallelFor("SYCL IntersectClosest Traversal", nRays, [=](int index) {
                 const RayWorkItem r = (*rayQueue)[index];
+                userHitValid[index] = 0;
 
                 RTCRayHit &rayhit = rayHits[index];
                 rayhit.ray.org_x = r.ray.o.x;
@@ -91,7 +97,7 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 rayhit.ray.mask = 0xFFFFFFFF;
                 rayhit.ray.flags = 0;
                 rayhit.ray.time = r.ray.time;
-                rayhit.ray.id = 0;
+                rayhit.ray.id = index;
                 rayhit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
                 rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
                 rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
@@ -138,6 +144,17 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 }
 
                 if (!handled) {
+                    if (userHitValid[index]) {
+                        const ShapeIntersection &si = userHits[index];
+                        EnqueueWorkAfterIntersection(
+                            r, r.ray.medium, si.tHit, si.intr, mediumSampleQueue,
+                            nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
+                            universalEvalMaterialQueue);
+                        handled = true;
+                    }
+                }
+
+                if (!handled) {
                     // Non-triangle primitive: finish on CPU using the exact
                     // Embree-hit primitive, avoiding full BVH re-traversal.
                     needsCPUHit[index] = 1;
@@ -151,7 +168,30 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 }
             });
 
-            // Phase 3 (CPU): handle non-triangle primitives from geomID mapping.
+            // Phase 3 (GPU): handle user-geometry results produced by
+            // RTCIntersectFunction callbacks during traversal.
+            SYCLParallelFor("SYCL IntersectClosest UserGeometry", nRays, [=](int index) {
+                if (!needsCPUHit[index])
+                    return;
+
+                const RayWorkItem r = (*rayQueue)[index];
+                if (userHitValid[index]) {
+                    const ShapeIntersection &si = userHits[index];
+                    EnqueueWorkAfterIntersection(
+                        r, r.ray.medium, si.tHit, si.intr, mediumSampleQueue,
+                        nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
+                        universalEvalMaterialQueue);
+                    needsCPUHit[index] = 0;
+                    return;
+                }
+
+                if (fallbackGeomID[index] == RTC_INVALID_GEOMETRY_ID) {
+                    EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
+                    needsCPUHit[index] = 0;
+                }
+            });
+
+            // Safety net: keep a minimal CPU fallback for any unresolved hits.
             ParallelFor(0, nRays, [=](int index) {
                 if (!needsCPUHit[index])
                     return;
@@ -178,6 +218,9 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
             pbrt_sycl::free(needsCPUHit, queue);
             pbrt_sycl::free(candidateTMax, queue);
             pbrt_sycl::free(fallbackGeomID, queue);
+            embree->ClearSYCLUserHitBuffers();
+            pbrt_sycl::free(userHits, queue);
+            pbrt_sycl::free(userHitValid, queue);
             return;
         }
     }

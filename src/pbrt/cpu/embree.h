@@ -53,6 +53,7 @@ struct SyclGPUHitInfo {
 class EmbreeAccelerationStructure {
   public:
     struct GeometryData {
+        const EmbreeAccelerationStructure *owner = nullptr;
         int primitiveIndex;
         Primitive primitive;
         RTCGeometry geometry = nullptr;
@@ -67,6 +68,9 @@ class EmbreeAccelerationStructure {
     bool IntersectP(const Ray &ray, Float tMax) const;
     const Primitive *GetPrimitiveForGeomID(unsigned int geomID) const;
 #if defined(PBRT_BUILD_SYCL_BACKEND)
+    void SetSYCLUserHitBuffers(ShapeIntersection *hits, int *valid, int size);
+    void ClearSYCLUserHitBuffers();
+    void StoreSYCLUserHit(unsigned int rayID, const ShapeIntersection &si) const;
     bool HasSYCLGPUTraversal() const {
         return syclTraversable != nullptr && syclTraversalSupported;
     }
@@ -91,6 +95,9 @@ class EmbreeAccelerationStructure {
     bool syclTraversalSupported = true;
     SyclGPUHitInfo *gpuHitInfoTable = nullptr;
     int gpuHitInfoTableSize = 0;
+    ShapeIntersection *syclUserHitBuffer = nullptr;
+    int *syclUserHitValidBuffer = nullptr;
+    int syclUserHitBufferSize = 0;
 #endif
 };
 
@@ -109,6 +116,8 @@ class EmbreeAggregate {
     bool IntersectP(const Ray &ray, Float tMax) const;
     const Primitive *GetPrimitiveForGeomID(unsigned int geomID) const;
 #if defined(PBRT_BUILD_SYCL_BACKEND)
+    void SetSYCLUserHitBuffers(ShapeIntersection *hits, int *valid, int size) const;
+    void ClearSYCLUserHitBuffers() const;
     bool HasSYCLGPUTraversal() const;
     RTCTraversable GetSYCLTraversable() const;
     RTCFeatureFlags GetSYCLFeatureMask() const;

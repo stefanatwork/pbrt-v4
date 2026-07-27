@@ -181,6 +181,11 @@ static void UserPrimitiveIntersectFunc(const RTCIntersectFunctionNArguments *arg
     if (!si)
         return;
 
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    if (geom->owner)
+        geom->owner->StoreSYCLUserHit(rayhit->ray.id, *si);
+#endif
+
     args->valid[0] = -1;
     rayhit->ray.tfar = si->tHit;
     rayhit->hit.geomID = args->geomID;
@@ -423,6 +428,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     for (size_t i = 0; i < prims.size(); ++i) {
         geometries.push_back({});
         GeometryData &geom = geometries.back();
+        geom.owner = this;
         geom.primitiveIndex = int(i);
         geom.primitive = prims[i];
 
@@ -562,6 +568,31 @@ EmbreeAccelerationStructure::~EmbreeAccelerationStructure() {
 #endif
 }
 
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+void EmbreeAccelerationStructure::SetSYCLUserHitBuffers(ShapeIntersection *hits, int *valid,
+                                                         int size) {
+    syclUserHitBuffer = hits;
+    syclUserHitValidBuffer = valid;
+    syclUserHitBufferSize = size;
+}
+
+void EmbreeAccelerationStructure::ClearSYCLUserHitBuffers() {
+    syclUserHitBuffer = nullptr;
+    syclUserHitValidBuffer = nullptr;
+    syclUserHitBufferSize = 0;
+}
+
+void EmbreeAccelerationStructure::StoreSYCLUserHit(unsigned int rayID,
+                                                   const ShapeIntersection &si) const {
+    if (!syclUserHitBuffer || !syclUserHitValidBuffer)
+        return;
+    if ((int)rayID < 0 || (int)rayID >= syclUserHitBufferSize)
+        return;
+    syclUserHitBuffer[rayID] = si;
+    syclUserHitValidBuffer[rayID] = 1;
+}
+#endif
+
 pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
     const Ray &ray, Float tMax) const {
     if (!scene || geometries.empty()) {
@@ -691,6 +722,19 @@ const Primitive *EmbreeAggregate::GetPrimitiveForGeomID(unsigned int geomID) con
         return nullptr;
     return accelStructure->GetPrimitiveForGeomID(geomID);
 }
+
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+void EmbreeAggregate::SetSYCLUserHitBuffers(ShapeIntersection *hits, int *valid,
+                                            int size) const {
+    if (accelStructure)
+        accelStructure->SetSYCLUserHitBuffers(hits, valid, size);
+}
+
+void EmbreeAggregate::ClearSYCLUserHitBuffers() const {
+    if (accelStructure)
+        accelStructure->ClearSYCLUserHitBuffers();
+}
+#endif
 
 #if defined(PBRT_BUILD_SYCL_BACKEND)
 bool EmbreeAggregate::HasSYCLGPUTraversal() const {
