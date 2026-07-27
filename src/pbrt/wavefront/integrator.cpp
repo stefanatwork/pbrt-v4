@@ -528,17 +528,8 @@ Float WavefrontPathIntegrator::Render() {
                             });
                         queue.wait_and_throw();
                     } catch (const std::exception &e) {
-                        std::string errorMessage = StringPrintf(
-                            "SYCL reset-pixels kernel dispatch failed (%s). Falling back to "
-                            "CPU execution.",
-                            e.what());
-                        LOG_ERROR(errorMessage.c_str());
-                        ParallelFor(
-                            "Reset pixels", resolution.x * resolution.y,
-                            PBRT_CPU_GPU_LAMBDA(int i) {
-                                int x = i % resolution.x, y = i / resolution.x;
-                                filmPtr->ResetPixel(pixelBounds.pMin + Vector2i(x, y));
-                            });
+                        LOG_FATAL("SYCL reset-pixels kernel dispatch failed (%s).",
+                                  e.what());
                     }
                 } else
 #endif
@@ -801,9 +792,11 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         psState->L[w.pixelIndex] = L;
     };
 
-    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
-        SYCLParallelFor("Handle emissive intersections (diffuse subset)",
-                        hitAreaLightQueuePtr->Size(), syclKernel);
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+        SYCLParallelFor("Handle emissive intersections", hitAreaLightQueuePtr->Size(),
+                        syclKernel);
+        return;
+    }
 
     auto cpuKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
@@ -1049,16 +1042,7 @@ void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,
                                });
             queue.wait_and_throw();
         } catch (const std::exception &e) {
-            std::string errorMessage = StringPrintf(
-                "SYCL framebuffer-update kernel dispatch failed (%s). Falling back to CPU "
-                "execution.",
-                e.what());
-            LOG_ERROR(errorMessage.c_str());
-            pbrt::ParallelFor(0, resolution.x * resolution.y, [=](int index) {
-                Point2i p(index % resolution.x, index / resolution.x);
-                rgb[index] =
-                    exposure * rgbFilm->GetPixelRGB(p + pixelBoundsMin);
-            });
+            LOG_FATAL("SYCL framebuffer-update kernel dispatch failed (%s).", e.what());
         }
         return;
     }

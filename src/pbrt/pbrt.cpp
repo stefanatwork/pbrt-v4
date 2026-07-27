@@ -100,8 +100,6 @@ void InitPBRT(const PBRTOptions &opt) {
 #if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
         if (Options->gpuBackend == GPUBackend::SYCL) {
             SYCLInit();
-            Warning("SYCL backend is running in fallback mode; wavefront queue kernels "
-                    "are being ported incrementally.");
         } else {
         #ifdef PBRT_BUILD_GPU_RENDERER
             CHECK_EQ(Options->gpuBackend, GPUBackend::OptiX);

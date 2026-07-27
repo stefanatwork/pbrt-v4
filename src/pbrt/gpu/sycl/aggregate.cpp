@@ -38,6 +38,13 @@ SyclAggregate::SyclAggregate(
     if (aggregate && !aggregate.Is<EmbreeAggregate>())
         LOG_FATAL("SYCL backend expected an Embree top-level accelerator but got \"%s\".",
                   aggregate.ToString());
+#if defined(PBRT_SYCL_KERNELS_ENABLED) && PBRT_HAVE_SYCL_HEADERS
+    if (aggregate && aggregate.Is<EmbreeAggregate>()) {
+        const EmbreeAggregate *embree = aggregate.Cast<EmbreeAggregate>();
+        if (!embree->HasSYCLGPUTraversal())
+            LOG_FATAL("SYCL backend requires Embree SYCL traversal support for all-GPU mode.");
+    }
+#endif
 
     LOG_VERBOSE("SYCL wavefront backend selected (aggregate kernels mirrored from CPU path)");
 }
@@ -69,14 +76,12 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
             // needsCPUHit flags rays whose hit requires CPU-side processing
             // (non-triangle primitives: spheres, bilinear patches, etc.)
             int *needsCPUHit = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            Float *candidateTMax = pbrt_sycl::malloc_shared<Float>(nRays, queue);
             unsigned int *fallbackGeomID =
                 pbrt_sycl::malloc_shared<unsigned int>(nRays, queue);
             ShapeIntersection *userHits =
                 pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
             int *userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            if (!rayHits || !needsCPUHit || !candidateTMax || !fallbackGeomID ||
-                !userHits || !userHitValid)
+            if (!rayHits || !needsCPUHit || !fallbackGeomID || !userHits || !userHitValid)
                 LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
             embree->SetSYCLUserHitBuffers(userHits, userHitValid, nRays);
 
@@ -110,7 +115,6 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID) {
                     EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
                     needsCPUHit[index] = 0;
-                    candidateTMax[index] = Infinity;
                     fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
                     return;
                 }
@@ -155,15 +159,11 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 }
 
                 if (!handled) {
-                    // Non-triangle primitive: finish on CPU using the exact
-                    // Embree-hit primitive, avoiding full BVH re-traversal.
+                    // Non-triangle primitive: expect callback-populated hit data.
                     needsCPUHit[index] = 1;
                     fallbackGeomID[index] = rayhit.hit.geomID;
-                    candidateTMax[index] =
-                        Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f;
                 } else {
                     needsCPUHit[index] = 0;
-                    candidateTMax[index] = Infinity;
                     fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
                 }
             });
@@ -191,32 +191,13 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 }
             });
 
-            // Safety net: keep a minimal CPU fallback for any unresolved hits.
-            ParallelFor(0, nRays, [=](int index) {
-                if (!needsCPUHit[index])
-                    return;
-
-                const RayWorkItem r = (*rayQueue)[index];
-                pstd::optional<ShapeIntersection> si;
-                if (fallbackGeomID[index] != RTC_INVALID_GEOMETRY_ID) {
-                    if (const Primitive *prim =
-                            embree->GetPrimitiveForGeomID(fallbackGeomID[index]))
-                        si = prim->Intersect(r.ray, candidateTMax[index]);
-                }
-                if (!si)
-                    si = aggregate.Intersect(r.ray, candidateTMax[index]);
-                if (!si)
-                    EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
-                else
-                    EnqueueWorkAfterIntersection(
-                        r, r.ray.medium, si->tHit, si->intr, mediumSampleQueue,
-                        nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
-                        universalEvalMaterialQueue);
-            });
+            for (int index = 0; index < nRays; ++index)
+                if (needsCPUHit[index])
+                    LOG_FATAL("SYCL IntersectClosest unresolved user-geometry hit (geomID=%u).",
+                              fallbackGeomID[index]);
 
             pbrt_sycl::free(rayHits, queue);
             pbrt_sycl::free(needsCPUHit, queue);
-            pbrt_sycl::free(candidateTMax, queue);
             pbrt_sycl::free(fallbackGeomID, queue);
             embree->ClearSYCLUserHitBuffers();
             pbrt_sycl::free(userHits, queue);
@@ -336,7 +317,6 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                     return;
                 }
 
-                bool cpuFallback = false;
                 SampledWavelengths lambda = w.lambda;
                 SampledSpectrum Ld = w.Ld;
                 Ray ray = w.ray;
@@ -345,6 +325,7 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                 RNG rng(Hash(ray.o), Hash(ray.d));
                 SampledSpectrum T_ray(1.f), r_u(1.f), r_l(1.f);
                 Ray nextRay;
+                needsCPUTrace[index] = 0;
 
                 while (ray.d != Vector3f(0, 0, 0)) {
                     userHitValid[index] = 0;
@@ -384,13 +365,13 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                                 pHit = si.intr.p();
                                 nextRay = si.intr.SpawnRayTo(pLight);
                             } else {
-                                cpuFallback = true;
+                                needsCPUTrace[index] = 1;
                                 break;
                             }
                         } else {
                             const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
                             if (!hi.triMesh) {
-                                cpuFallback = true;
+                                needsCPUTrace[index] = 1;
                                 break;
                             }
 
@@ -454,10 +435,8 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                     ray = nextRay;
                 }
 
-                if (cpuFallback) {
-                    needsCPUTrace[index] = 1;
+                if (needsCPUTrace[index])
                     return;
-                }
 
                 if (T_ray) {
                     Float trDenom = (w.r_u * r_u + w.r_l * r_l).Average();
@@ -470,25 +449,9 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                 needsCPUTrace[index] = 0;
             });
 
-            ParallelFor(0, nRays, [=](int index) {
-                if (!needsCPUTrace[index])
-                    return;
-
-                const ShadowRayWorkItem w = (*shadowRayQueue)[index];
-                pstd::optional<ShapeIntersection> si;
-                TraceTransmittance(
-                    w, pixelSampleState,
-                    [&](Ray ray, Float tMax) -> TransmittanceTraceResult {
-                        si = aggregate.Intersect(ray, tMax);
-
-                        if (!si)
-                            return TransmittanceTraceResult{false, Point3f(), Material()};
-                        else
-                            return TransmittanceTraceResult{true, si->intr.p(),
-                                                            si->intr.material};
-                    },
-                    [&](Point3f p) -> Ray { return si->intr.SpawnRayTo(p); });
-            });
+            for (int index = 0; index < nRays; ++index)
+                if (needsCPUTrace[index])
+                    LOG_FATAL("SYCL IntersectShadowTr unresolved non-native hit.");
 
             pbrt_sycl::free(needsCPUTrace, queue);
             embree->ClearSYCLUserHitBuffers();
@@ -531,21 +494,12 @@ void SyclAggregate::IntersectOneRandom(
             int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
             int *needsCPUTrace = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            Point3f *fallbackBaseP = pbrt_sycl::malloc_shared<Point3f>(nRays, queue);
-            Normal3f *fallbackBaseN = pbrt_sycl::malloc_shared<Normal3f>(nRays, queue);
-            WeightedReservoirSampler<SubsurfaceInteraction> *fallbackWRS =
-                pbrt_sycl::malloc_shared<WeightedReservoirSampler<SubsurfaceInteraction>>(
-                    nRays, queue);
             unsigned int *fallbackGeomID =
                 pbrt_sycl::malloc_shared<unsigned int>(nRays, queue);
-            Ray *fallbackRay = pbrt_sycl::malloc_shared<Ray>(nRays, queue);
-            Float *fallbackCandidateTMax = pbrt_sycl::malloc_shared<Float>(nRays, queue);
             ShapeIntersection *userHits =
                 pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
             int *userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            if (!needsCPUTrace || !fallbackBaseP || !fallbackBaseN || !fallbackWRS ||
-                !fallbackGeomID || !fallbackRay || !fallbackCandidateTMax || !userHits ||
-                !userHitValid)
+            if (!needsCPUTrace || !fallbackGeomID || !userHits || !userHitValid)
                 LOG_FATAL("Unable to allocate SYCL shared buffer for subsurface traversal.");
             embree->SetSYCLUserHitBuffers(userHits, userHitValid, nRays);
 
@@ -555,7 +509,8 @@ void SyclAggregate::IntersectOneRandom(
                 WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
                 Interaction base(w.p0, 0.f /* FIXME time */, Medium());
 
-                bool cpuFallback = false;
+                needsCPUTrace[index] = 0;
+                fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
                 while (true) {
                     Ray r = base.SpawnRayTo(w.p1);
                     if (r.d == Vector3f(0, 0, 0))
@@ -597,21 +552,15 @@ void SyclAggregate::IntersectOneRandom(
                                 wrs.Add(SubsurfaceInteraction(si.intr), 1.f);
                             continue;
                         }
-                        cpuFallback = true;
+                        needsCPUTrace[index] = 1;
                         fallbackGeomID[index] = rayhit.hit.geomID;
-                        fallbackRay[index] = r;
-                        fallbackCandidateTMax[index] =
-                            Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f;
                         break;
                     }
 
                     const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
                     if (!hi.triMesh) {
-                        cpuFallback = true;
+                        needsCPUTrace[index] = 1;
                         fallbackGeomID[index] = rayhit.hit.geomID;
-                        fallbackRay[index] = r;
-                        fallbackCandidateTMax[index] =
-                            Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f;
                         break;
                     }
 
@@ -630,16 +579,9 @@ void SyclAggregate::IntersectOneRandom(
                         wrs.Add(SubsurfaceInteraction(intr), 1.f);
                 }
 
-                if (cpuFallback) {
-                    needsCPUTrace[index] = 1;
-                    fallbackBaseP[index] = base.p();
-                    fallbackBaseN[index] = base.n;
-                    fallbackWRS[index].Copy(wrs);
+                if (needsCPUTrace[index])
                     return;
-                }
 
-                needsCPUTrace[index] = 0;
-                fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
                 if (wrs.HasSample()) {
                     subsurfaceScatterQueue->reservoirPDF[index] = wrs.SampleProbability();
                     subsurfaceScatterQueue->ssi[index] = wrs.GetSample();
@@ -647,53 +589,13 @@ void SyclAggregate::IntersectOneRandom(
                     subsurfaceScatterQueue->reservoirPDF[index] = 0;
             });
 
-            ParallelFor(0, nRays, [=](int index) {
-                if (!needsCPUTrace[index])
-                    return;
-
-                const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
-                WeightedReservoirSampler<SubsurfaceInteraction> wrs;
-                wrs.Copy(fallbackWRS[index]);
-                Interaction base(fallbackBaseP[index], fallbackBaseN[index]);
-                if (fallbackGeomID[index] != RTC_INVALID_GEOMETRY_ID) {
-                    pstd::optional<ShapeIntersection> si;
-                    if (const Primitive *prim =
-                            embree->GetPrimitiveForGeomID(fallbackGeomID[index]))
-                        si = prim->Intersect(fallbackRay[index], fallbackCandidateTMax[index]);
-                    if (!si)
-                        si = aggregate.Intersect(fallbackRay[index], fallbackCandidateTMax[index]);
-                    if (si) {
-                        base = si->intr;
-                        if (si->intr.material == w.material)
-                            wrs.Add(SubsurfaceInteraction(si->intr), 1.f);
-                    }
-                }
-                while (true) {
-                    Ray r = base.SpawnRayTo(w.p1);
-                    if (r.d == Vector3f(0, 0, 0))
-                        break;
-                    pstd::optional<ShapeIntersection> si = aggregate.Intersect(r, 1);
-                    if (!si)
-                        break;
-                    base = si->intr;
-                    if (si->intr.material == w.material)
-                        wrs.Add(SubsurfaceInteraction(si->intr), 1.f);
-                }
-
-                if (wrs.HasSample()) {
-                    subsurfaceScatterQueue->reservoirPDF[index] = wrs.SampleProbability();
-                    subsurfaceScatterQueue->ssi[index] = wrs.GetSample();
-                } else
-                    subsurfaceScatterQueue->reservoirPDF[index] = 0;
-            });
+            for (int index = 0; index < nRays; ++index)
+                if (needsCPUTrace[index])
+                    LOG_FATAL("SYCL IntersectOneRandom unresolved non-native hit (geomID=%u).",
+                              fallbackGeomID[index]);
 
             pbrt_sycl::free(needsCPUTrace, queue);
-            pbrt_sycl::free(fallbackBaseP, queue);
-            pbrt_sycl::free(fallbackBaseN, queue);
-            pbrt_sycl::free(fallbackWRS, queue);
             pbrt_sycl::free(fallbackGeomID, queue);
-            pbrt_sycl::free(fallbackRay, queue);
-            pbrt_sycl::free(fallbackCandidateTMax, queue);
             embree->ClearSYCLUserHitBuffers();
             pbrt_sycl::free(userHits, queue);
             pbrt_sycl::free(userHitValid, queue);

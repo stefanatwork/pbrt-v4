@@ -11,7 +11,6 @@
 #include <pbrt/util/parallel.h>
 #include <pbrt/util/pstd.h>
 
-#include <atomic>
 #include <exception>
 
 #if defined(PBRT_BUILD_SYCL_BACKEND) && defined(__has_include)
@@ -54,12 +53,6 @@ inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
     if (!SYCLIsInitialized())
         SYCLInit();
 
-    static std::atomic<bool> disableSYCLDispatch{false};
-    if (disableSYCLDispatch.load(std::memory_order_relaxed)) {
-        ParallelFor(0, nItems, std::forward<F>(func));
-        return;
-    }
-
     auto &queue = GetSYCLQueue();
     auto kernelFunc = std::forward<F>(func);
     try {
@@ -69,12 +62,8 @@ inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
         });
         queue.wait_and_throw();
     } catch (const std::exception &e) {
-        disableSYCLDispatch.store(true, std::memory_order_relaxed);
-        std::string errorMessage = StringPrintf(
-            "SYCL kernel dispatch failed for \"%s\" (%s). Falling back to CPU execution.",
-            description ? description : "unnamed kernel", e.what());
-        LOG_ERROR(errorMessage.c_str());
-        ParallelFor(0, nItems, std::forward<F>(func));
+        LOG_FATAL("SYCL kernel dispatch failed for \"%s\" (%s).",
+                  description ? description : "unnamed kernel", e.what());
     }
 #else
     ParallelFor(0, nItems, std::forward<F>(func));
