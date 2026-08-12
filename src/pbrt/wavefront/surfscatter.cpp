@@ -334,7 +334,19 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
                          SafeDiv(Ld, r_u)[3]);
             }
     };
-    pbrt::ParallelFor(0, queue->Size(), evalOne);
+    if (Options->useGPU)
+#ifdef PBRT_BUILD_GPU_RENDERER
+        BackendGPUParallelFor(desc.c_str(), queue->Size(),
+                              [=] PBRT_GPU(int index) mutable { evalOne(index); });
+#elif defined(PBRT_BUILD_SYCL_BACKEND)
+        SYCLParallelFor(desc.c_str(), queue->Size(), [=](int index) mutable {
+            evalOne(index);
+        });
+#else
+        LOG_FATAL("Options->useGPU was set without a GPU backend enabled");
+#endif
+    else
+        pbrt::ParallelFor(0, queue->Size(), evalOne);
 }
 
 }  // namespace pbrt

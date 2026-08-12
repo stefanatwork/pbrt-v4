@@ -572,151 +572,12 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
         return;
     auto *escapedRayQueuePtr = escapedRayQueue;
     auto *infiniteLightsPtr = infiniteLights;
-    auto *infiniteLightChoicePMFPtr = infiniteLightChoicePMF;
     auto *psState = &pixelSampleState;
-    bool allUniformInfiniteLightsLocal = allUniformInfiniteLights;
-    bool allSceneLightsInfiniteLocal = allSceneLightsInfinite;
-    bool uniformLightSamplerLocal = uniformLightSampler;
-    bool powerLightSamplerLocal = powerLightSampler;
-    bool bvhOrExhaustiveLightSamplerLocal = bvhOrExhaustiveLightSampler;
-    Float uniformLightChoicePDFLocal = uniformLightChoicePDF;
-    Float bvhOrExhaustiveInfiniteChoicePDFLocal = bvhOrExhaustiveInfiniteChoicePDF;
-    bool oneImageInfiniteLightLocal = oneImageInfiniteLight;
-    bool onePortalImageInfiniteLightLocal = onePortalImageInfiniteLight;
-    auto syclUniformKernel = [=](int index) {
-        const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
-        SampledSpectrum L(0.f);
-        bool handleImageNonSpec =
-            oneImageInfiniteLightLocal || allSceneLightsInfiniteLocal ||
-            uniformLightSamplerLocal || powerLightSamplerLocal ||
-            bvhOrExhaustiveLightSamplerLocal;
-        bool handlePortalNonSpec =
-            onePortalImageInfiniteLightLocal || allSceneLightsInfiniteLocal ||
-            uniformLightSamplerLocal || powerLightSamplerLocal ||
-            bvhOrExhaustiveLightSamplerLocal;
-        // Compute contributions from UniformInfiniteLight on SYCL for all rays.
-        for (const auto &light : *infiniteLightsPtr) {
-            if (!light.Is<UniformInfiniteLight>())
-                continue;
-            SampledSpectrum Le = light.Cast<UniformInfiniteLight>()->Le(
-                Ray(w.rayo, w.rayd), w.lambda);
-            if (!Le)
-                continue;
-
-            // UniformInfiniteLight::PDF_Li(..., allowIncompletePDF=true) is zero, so
-            // escaped-ray MIS denominator contribution is r_u for all path states.
-            Float denom = w.r_u.Average();
-            if ((denom > 0) && IsFinite(denom))
-                L += w.beta * Le / denom;
-        }
-        // Compute ImageInfiniteLight contribution on SYCL for depth-0/specular rays
-        // and for safe non-specular subsets.
-        if (w.depth == 0 || w.specularBounce || handleImageNonSpec) {
-            for (int i = 0; i < infiniteLightsPtr->size(); ++i) {
-                const auto &light = (*infiniteLightsPtr)[i];
-                if (!light.Is<ImageInfiniteLight>())
-                    continue;
-                SampledSpectrum Le = light.Cast<ImageInfiniteLight>()->Le(
-                    Ray(w.rayo, w.rayd), w.lambda);
-                if (!Le)
-                    continue;
-
-                Float denom = 0;
-                if (w.depth == 0 || w.specularBounce) {
-                    denom = w.r_u.Average();
-                } else if (handleImageNonSpec) {
-                    Float lightChoicePDF = 1.f;
-                    if (allSceneLightsInfiniteLocal)
-                        lightChoicePDF = (*infiniteLightChoicePMFPtr)[i];
-                    else if (powerLightSamplerLocal)
-                        lightChoicePDF = (*infiniteLightChoicePMFPtr)[i];
-                    else if (uniformLightSamplerLocal)
-                        lightChoicePDF = uniformLightChoicePDFLocal;
-                    else if (bvhOrExhaustiveLightSamplerLocal)
-                        lightChoicePDF = bvhOrExhaustiveInfiniteChoicePDFLocal;
-                    const ImageInfiniteLight *imageLight = light.Cast<ImageInfiniteLight>();
-                    SampledSpectrum r_l =
-                        w.r_l * lightChoicePDF * imageLight->PDF_Li(w.prevIntrCtx, w.rayd, true);
-                    denom = (w.r_u + r_l).Average();
-                }
-                if ((denom > 0) && IsFinite(denom))
-                    L += w.beta * Le / denom;
-            }
-        }
-        // Compute PortalImageInfiniteLight contribution on SYCL for depth-0/specular rays
-        // and for safe non-specular subsets.
-        if (w.depth == 0 || w.specularBounce || handlePortalNonSpec) {
-            for (int i = 0; i < infiniteLightsPtr->size(); ++i) {
-                const auto &light = (*infiniteLightsPtr)[i];
-                if (!light.Is<PortalImageInfiniteLight>())
-                    continue;
-                const PortalImageInfiniteLight *portal =
-                    light.Cast<PortalImageInfiniteLight>();
-                SampledSpectrum Le = portal->Le(Ray(w.rayo, w.rayd), w.lambda);
-                if (!Le)
-                    continue;
-
-                Float denom = 0;
-                if (w.depth == 0 || w.specularBounce) {
-                    denom = w.r_u.Average();
-                } else if (handlePortalNonSpec) {
-                    Float lightChoicePDF = 1.f;
-                    if (allSceneLightsInfiniteLocal)
-                        lightChoicePDF = (*infiniteLightChoicePMFPtr)[i];
-                    else if (powerLightSamplerLocal)
-                        lightChoicePDF = (*infiniteLightChoicePMFPtr)[i];
-                    else if (uniformLightSamplerLocal)
-                        lightChoicePDF = uniformLightChoicePDFLocal;
-                    else if (bvhOrExhaustiveLightSamplerLocal)
-                        lightChoicePDF = bvhOrExhaustiveInfiniteChoicePDFLocal;
-                    SampledSpectrum r_l =
-                        w.r_l * lightChoicePDF * portal->PDF_Li(w.prevIntrCtx, w.rayd, true);
-                    denom = (w.r_u + r_l).Average();
-                }
-                if ((denom > 0) && IsFinite(denom))
-                    L += w.beta * Le / denom;
-            }
-        }
-        if (L) {
-            L += psState->L[w.pixelIndex];
-            psState->L[w.pixelIndex] = L;
-        }
-    };
-
-    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
-        SYCLParallelFor("Handle escaped rays (uniform lights)", escapedRayQueuePtr->Size(),
-                        syclUniformKernel);
-    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
-        return;
-
     const LightSampler *lightSamplerPtr = &lightSampler;
-    auto cpuKernel = [=](int index) {
+    auto escapedKernel = [=](int index) {
         const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
-        // The SYCL kernel above already handles all-uniform scenes.
-        if (allUniformInfiniteLightsLocal)
-            return;
-
         SampledSpectrum L(0.f);
         for (const auto &light : *infiniteLightsPtr) {
-            // UniformInfiniteLight contributions are handled by the SYCL kernel.
-            if (light.Is<UniformInfiniteLight>())
-                continue;
-            // ImageInfiniteLight contributions for depth-0/specular rays and for
-            // safe non-specular subsets are handled on SYCL.
-            if (light.Is<ImageInfiniteLight>() &&
-                ((w.depth == 0 || w.specularBounce) ||
-                 oneImageInfiniteLightLocal || allSceneLightsInfiniteLocal ||
-                 uniformLightSamplerLocal || powerLightSamplerLocal ||
-                 bvhOrExhaustiveLightSamplerLocal))
-                continue;
-            // PortalImageInfiniteLight contributions for depth-0/specular rays and for
-            // safe non-specular subsets are handled on SYCL.
-            if (light.Is<PortalImageInfiniteLight>() &&
-                ((w.depth == 0 || w.specularBounce) ||
-                 onePortalImageInfiniteLightLocal || allSceneLightsInfiniteLocal ||
-                 uniformLightSamplerLocal || powerLightSamplerLocal ||
-                 bvhOrExhaustiveLightSamplerLocal))
-                continue;
             if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
                 if (w.depth == 0 || w.specularBounce) {
                     Float denom = w.r_u.Average();
@@ -739,24 +600,19 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
         }
     };
 
-    pbrt::ParallelFor(0, escapedRayQueuePtr->Size(), cpuKernel);
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        SYCLParallelFor("Handle escaped rays", escapedRayQueuePtr->Size(), escapedKernel);
+    else
+        pbrt::ParallelFor(0, escapedRayQueuePtr->Size(), escapedKernel);
 }
 
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     auto *hitAreaLightQueuePtr = hitAreaLightQueue;
     auto *psState = &pixelSampleState;
     const LightSampler *lightSamplerPtr = &lightSampler;
-    bool uniformLightSamplerLocal = uniformLightSampler;
-    bool powerLightSamplerLocal = powerLightSampler;
-    bool bvhOrExhaustiveLightSamplerLocal = bvhOrExhaustiveLightSampler;
-    Float uniformLightChoicePDFLocal = uniformLightChoicePDF;
-    auto syclKernel = [=](int index) {
+    auto emissiveKernel = [=](int index) {
         const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
-        if (!w.areaLight.Is<DiffuseAreaLight>())
-            return;
-
-        const DiffuseAreaLight *diffuse = w.areaLight.Cast<DiffuseAreaLight>();
-        SampledSpectrum Le = diffuse->L(w.p, w.n, w.uv, w.wo, w.lambda);
+        SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
         if (!Le)
             return;
 
@@ -764,23 +620,10 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         if (w.depth == 0 || w.specularBounce)
             denom = w.r_u.Average();
         else {
-            Float lightChoicePDF = 0;
-            if (uniformLightSamplerLocal)
-                lightChoicePDF = uniformLightChoicePDFLocal;
-            else if (powerLightSamplerLocal)
-                lightChoicePDF = lightSamplerPtr->PMF(w.areaLight);
-            else if (bvhOrExhaustiveLightSamplerLocal)
-                lightChoicePDF = lightSamplerPtr->PMF(w.prevIntrCtx, w.areaLight);
-            else
-                return;
-
             Vector3f wi = -w.wo;
-            Float area = diffuse->SurfaceArea();
-            Float absCos = AbsDot(w.n, -wi);
-            Float dist2 = DistanceSquared(w.prevIntrCtx.p(), w.p);
-            if (!(area > 0) || !(absCos > 0) || !(dist2 > 0) || !IsFinite(dist2))
-                return;
-            Float lightPDF = lightChoicePDF * dist2 / (absCos * area);
+            LightSampleContext ctx = w.prevIntrCtx;
+            Float lightChoicePDF = lightSamplerPtr->PMF(ctx, w.areaLight);
+            Float lightPDF = lightChoicePDF * w.areaLight.PDF_Li(ctx, wi, true);
             SampledSpectrum r_l = w.r_l * lightPDF;
             denom = (w.r_u + r_l).Average();
         }
@@ -792,41 +635,11 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         psState->L[w.pixelIndex] = L;
     };
 
-    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
         SYCLParallelFor("Handle emissive intersections", hitAreaLightQueuePtr->Size(),
-                        syclKernel);
-        return;
-    }
-
-    auto cpuKernel = [=](int index) {
-        const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
-        if (w.areaLight.Is<DiffuseAreaLight>() &&
-            (w.depth == 0 || w.specularBounce ||
-             uniformLightSamplerLocal || powerLightSamplerLocal ||
-             bvhOrExhaustiveLightSamplerLocal))
-            return;
-
-        SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
-        if (!Le)
-            return;
-
-        Vector3f wi = -w.wo;
-        LightSampleContext ctx = w.prevIntrCtx;
-        Float lightChoicePDF = lightSampler.PMF(ctx, w.areaLight);
-        Float lightPDF = lightChoicePDF * w.areaLight.PDF_Li(ctx, wi, true);
-
-        SampledSpectrum r_u = w.r_u;
-        SampledSpectrum r_l = w.r_l * lightPDF;
-        Float denom = (r_u + r_l).Average();
-        if (!(denom > 0) || !IsFinite(denom))
-            return;
-
-        SampledSpectrum L = w.beta * Le / denom;
-        L += psState->L[w.pixelIndex];
-        psState->L[w.pixelIndex] = L;
-    };
-
-    pbrt::ParallelFor(0, hitAreaLightQueuePtr->Size(), cpuKernel);
+                        emissiveKernel);
+    else
+        pbrt::ParallelFor(0, hitAreaLightQueuePtr->Size(), emissiveKernel);
 }
 
 void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
