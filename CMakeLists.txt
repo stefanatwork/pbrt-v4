@@ -979,6 +979,22 @@ if (PBRT_BUILD_SYCL_BACKEND)
     COMPILE_DEFINITIONS "PBRT_SYCL_KERNELS_ENABLED")
 endif ()
 
+if (PBRT_BUILD_SYCL_BACKEND)
+  get_filename_component (PBRT_CXX_COMPILER_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  get_filename_component (PBRT_CXX_COMPILER_ROOT "${PBRT_CXX_COMPILER_DIR}" DIRECTORY)
+  if (EXISTS "${PBRT_CXX_COMPILER_ROOT}/include/sycl/sycl.hpp")
+    set (PBRT_SYCL_HOST_INCLUDE_DIR "${PBRT_CXX_COMPILER_ROOT}/include")
+  endif ()
+  # embree4 SYCL APIs in rtcore_device.h are gated on EMBREE_SYCL_SUPPORT and
+  # SYCL_LANGUAGE_VERSION. embree.cpp is host-only (no -fsycl), so define the
+  # gate macros explicitly to expose those declarations.
+  set_source_files_properties (
+    src/pbrt/cpu/embree.cpp
+    PROPERTIES
+    COMPILE_DEFINITIONS
+      "EMBREE_SYCL_SUPPORT;SYCL_LANGUAGE_VERSION=202001;SYCL_DISABLE_FSYCL_SYCLHPP_WARNING")
+endif ()
+
 target_compile_definitions (pbrt_lib PRIVATE ${PBRT_DEFINITIONS})
 
 # Attempt to work-around Windows/CUDA build issues.
@@ -1002,6 +1018,7 @@ target_include_directories (pbrt_lib PUBLIC
   ${CMAKE_CURRENT_BINARY_DIR}
   ${GLFW_INCLUDE}
   ${GLAD_INCLUDE}
+  ${PBRT_SYCL_HOST_INCLUDE_DIR}
 )
 
 if (PBRT_CUDA_ENABLED AND PBRT_OPTIX_PATH)
@@ -1032,6 +1049,23 @@ set (ALL_PBRT_LIBS
   glfw
   glad
   OpenGL::GL)
+
+if (PBRT_BUILD_SYCL_BACKEND)
+  # Embree's config exports EMBREE_LIBRARIES as embree4 only, but SYCL traversal
+  # support lives in the companion embree4_sycl static library.
+  if (EMBREE_LIBRARY)
+    get_filename_component(EMBREE_LIBRARY_DIR "${EMBREE_LIBRARY}" DIRECTORY)
+    set(EMBREE_SYCL_LIBRARY
+      "${EMBREE_LIBRARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}embree4_sycl${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    if (EXISTS "${EMBREE_SYCL_LIBRARY}")
+      list(APPEND ALL_PBRT_LIBS "${EMBREE_SYCL_LIBRARY}")
+    else ()
+      message(WARNING
+        "PBRT_BUILD_SYCL_BACKEND is enabled but Embree SYCL companion library was not found: "
+        "${EMBREE_SYCL_LIBRARY}. SYCL traversal may be unavailable at runtime.")
+    endif ()
+  endif ()
+endif ()
 
 if (PBRT_CUDA_ENABLED)
   set_property (TARGET pbrt_lib PROPERTY CUDA_SEPARABLE_COMPILATION ON)

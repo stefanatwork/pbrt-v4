@@ -250,15 +250,19 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         SYCLRuntimeAvailable() && SYCLIsInitialized()) {
         auto &queue = GetSYCLQueue();
         if (!rtcIsSYCLDeviceSupported(queue.get_device())) {
-            LOG_WARNING("Embree SYCL traversal is not supported by selected SYCL device; "
-                        "using CPU Embree traversal path.");
+            Warning("Embree SYCL traversal is not supported by selected SYCL device; "
+                    "using CPU Embree traversal path.");
             syclTraversalSupported = false;
         } else {
             device = rtcNewSYCLDevice(queue.get_context(), "");
             if (device)
                 rtcSetDeviceSYCLDevice(device, queue.get_device());
-            else
+            else {
+                Warning("Failed to create Embree SYCL device; falling back to CPU Embree "
+                        "device. Ensure Embree was built with SYCL support and that oneAPI "
+                        "Level Zero runtime libraries are available.");
                 syclTraversalSupported = false;
+            }
         }
     }
 #endif
@@ -492,6 +496,9 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         auto &queue = GetSYCLQueue();
         if (syclTraversalSupported)
             syclTraversable = rtcGetSceneTraversable(scene);
+        if (syclTraversalSupported && !syclTraversable)
+            Warning("Embree SYCL scene traversable creation failed; SYCL traversal is "
+                    "unavailable for this scene/device.");
 
         // Build a flat USM-allocated table indexed by geomID so that the SYCL
         // hit-processing kernel can reconstruct SurfaceInteraction on GPU for
@@ -522,25 +529,25 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                     const Triangle *tri = nullptr;
                     if (const GeometricPrimitive *gp =
                             g.primitive.Cast<GeometricPrimitive>()) {
-                        tri = gp->shape.Cast<Triangle>();
+                        tri = gp->GetShape().Cast<Triangle>();
                         if (tri) {
                             info.type = SyclGPUHitInfo::Type::NativeTriangle;
                             info.triMesh = tri->GetMeshForEmbree();
                             info.triIndex = tri->GetTriangleIndex();
-                            info.material = gp->material;
-                            info.areaLight = gp->areaLight;
-                            info.mediumInterface = gp->mediumInterface;
+                            info.material = gp->GetMaterial();
+                            info.areaLight = gp->GetAreaLight();
+                            info.mediumInterface = gp->GetMediumInterface();
                             info.hasMediumTransition =
-                                gp->mediumInterface.IsMediumTransition();
+                                gp->GetMediumInterface().IsMediumTransition();
                         }
                     } else if (const SimplePrimitive *sp =
                                    g.primitive.Cast<SimplePrimitive>()) {
-                        tri = sp->shape.Cast<Triangle>();
+                        tri = sp->GetShape().Cast<Triangle>();
                         if (tri) {
                             info.type = SyclGPUHitInfo::Type::NativeTriangle;
                             info.triMesh = tri->GetMeshForEmbree();
                             info.triIndex = tri->GetTriangleIndex();
-                            info.material = sp->material;
+                            info.material = sp->GetMaterial();
                         }
                     }
                 }

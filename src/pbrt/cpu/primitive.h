@@ -57,6 +57,9 @@ class GeometricPrimitive {
     pstd::optional<ShapeIntersection> Intersect(const Ray &r, Float tMax) const;
     bool IntersectP(const Ray &r, Float tMax) const;
     const Shape &GetShape() const { return shape; }
+    Material GetMaterial() const { return material; }
+    Light GetAreaLight() const { return areaLight; }
+    const MediumInterface &GetMediumInterface() const { return mediumInterface; }
     bool PassesAlphaTest(const ShapeIntersection &si, const Ray &r) const;
 
   private:
@@ -77,6 +80,7 @@ class SimplePrimitive {
     bool IntersectP(const Ray &r, Float tMax) const;
     SimplePrimitive(Shape shape, Material material);
     const Shape &GetShape() const { return shape; }
+    Material GetMaterial() const { return material; }
 
   private:
     // SimplePrimitive Private Members
