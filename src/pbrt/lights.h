@@ -111,7 +111,7 @@ class LightBounds {
     PBRT_CPU_GPU
     Point3f Centroid() const { return (bounds.pMin + bounds.pMax) / 2; }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float Importance(Point3f p, Normal3f n) const;
 
     std::string ToString() const;
@@ -249,10 +249,10 @@ class PointLight : public LightBase {
     SampledSpectrum Phi(SampledWavelengths lambda) const;
     void Preprocess(const Bounds3f &sceneBounds) {}
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,
                                            SampledWavelengths &lambda, Float time) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void PDF_Le(const Ray &, Float *pdfPos, Float *pdfDir) const;
 
     PBRT_CPU_GPU
@@ -306,10 +306,10 @@ class DistantLight : public LightBase {
         return 0;
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,
                                            SampledWavelengths &lambda, Float time) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void PDF_Le(const Ray &, Float *pdfPos, Float *pdfDir) const;
 
     PBRT_CPU_GPU
@@ -366,8 +366,8 @@ class ProjectionLight : public LightBase {
 
     SampledSpectrum Phi(SampledWavelengths lambda) const;
 
-    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const;
+    PBRT_CPU_GPU
+    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const { return 0.f; }
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,
@@ -418,8 +418,8 @@ class GoniometricLight : public LightBase {
 
     SampledSpectrum Phi(SampledWavelengths lambda) const;
 
-    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const;
+    PBRT_CPU_GPU
+    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const { return 0.f; }
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,
@@ -587,8 +587,12 @@ class UniformInfiniteLight : public LightBase {
     pstd::optional<LightLiSample> SampleLi(LightSampleContext ctx, Point2f u,
                                            SampledWavelengths lambda,
                                            bool allowIncompletePDF) const;
-    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const;
+    PBRT_CPU_GPU
+    Float PDF_Li(LightSampleContext ctx, Vector3f w, bool allowIncompletePDF) const {
+        if (allowIncompletePDF)
+            return 0;
+        return UniformSpherePDF();
+    }
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,
@@ -639,10 +643,10 @@ class ImageInfiniteLight : public LightBase {
         return pdf / (4 * Pi);
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,
                                            SampledWavelengths &lambda, Float time) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void PDF_Le(const Ray &, Float *pdfPos, Float *pdfDir) const;
 
     PBRT_CPU_GPU
@@ -868,8 +872,8 @@ class SpotLight : public LightBase {
 
     SampledSpectrum Phi(SampledWavelengths lambda) const;
 
-    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
-    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const;
+    PBRT_CPU_GPU
+    Float PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const { return 0.f; }
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<LightLeSample> SampleLe(Point2f u1, Point2f u2,

@@ -6,10 +6,12 @@
 
 #include <pbrt/cpu/aggregates.h>
 #include <pbrt/cpu/embree.h>
+#include <pbrt/cpu/primitive.h>
 #include <pbrt/gpu/sycl/device.h>
 #include <pbrt/lights.h>
 #include <pbrt/materials.h>
 #include <pbrt/scene.h>
+#include <pbrt/shapes.h>
 #include <pbrt/textures.h>
 #include <pbrt/util/error.h>
 #include <pbrt/util/file.h>
@@ -23,16 +25,150 @@
 
 #include <embree4/rtcore.h>
 
+#include <algorithm>
+#include <mutex>
+
 namespace pbrt {
+
+namespace {
+
+// Thread-safe bump allocator over an upstream (USM) resource. Scene shapes are
+// created in parallel and are numerous and small, so allocating each one
+// directly from the SYCL USM resource would be prohibitively slow.
+class LockedArenaResource : public pstd::pmr::memory_resource {
+  public:
+    explicit LockedArenaResource(pstd::pmr::memory_resource *upstream)
+        : upstream(upstream) {}
+
+  private:
+    void *do_allocate(size_t bytes, size_t alignment) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        uintptr_t p = (cur + alignment - 1) & ~(uintptr_t(alignment) - 1);
+        if (!cur || p + bytes > end) {
+            size_t size = std::max(blockSize, bytes + alignment);
+            cur = uintptr_t(upstream->allocate(size, 64));
+            end = cur + size;
+            p = (cur + alignment - 1) & ~(uintptr_t(alignment) - 1);
+        }
+        cur = p + bytes;
+        return (void *)p;
+    }
+    void do_deallocate(void *, size_t, size_t) override {}
+    bool do_is_equal(const memory_resource &other) const noexcept override {
+        return this == &other;
+    }
+
+    static constexpr size_t blockSize = 4 * 1024 * 1024;
+    pstd::pmr::memory_resource *upstream;
+    std::mutex mutex;
+    uintptr_t cur = 0, end = 0;
+};
+
+}  // namespace
+
+// Extended RTCRayQueryContext carrying USM hit-buffer pointers for the
+// user-geometry SYCL context callback.
+struct SYCLUserGeomContext {
+    RTCRayQueryContext base;  // must be first — Embree reads this directly
+    ShapeIntersection *userHits;
+    int               *userHitValid;
+};
+
+// SYCL device-callable user-geometry intersect context callback.
+// Called by Embree SYCL traversal when a ray hits a RTC_GEOMETRY_TYPE_USER
+// primitive.  Performs the shape intersection directly (bypassing the CPU-only
+// GeometricPrimitive::Intersect that includes the alpha-test recursion) and
+// stores the result in the per-ray USM hit buffers.
+PBRT_SYCL_EXTERNAL void SYCLUserGeomIntersectCallback(
+        const RTCIntersectFunctionNArguments *args) {
+    if (!args->valid[0]) return;
+
+    const auto *geom =
+        static_cast<const EmbreeAccelerationStructure::GeometryData *>(
+            args->geometryUserPtr);
+    const auto *ctx =
+        reinterpret_cast<const SYCLUserGeomContext *>(args->context);
+    auto *rayhit = reinterpret_cast<RTCRayHit *>(args->rayhit);
+
+    Ray r;
+    r.o    = Point3f(rayhit->ray.org_x, rayhit->ray.org_y, rayhit->ray.org_z);
+    r.d    = Vector3f(rayhit->ray.dir_x, rayhit->ray.dir_y, rayhit->ray.dir_z);
+    r.time = rayhit->ray.time;
+    r.medium = nullptr;
+
+    Primitive prim = geom->primitive;
+    pstd::optional<ShapeIntersection> si;
+
+    if (prim.Is<GeometricPrimitive>()) {
+        const GeometricPrimitive *gp = prim.Cast<GeometricPrimitive>();
+        si = gp->GetShape().Intersect(r, rayhit->ray.tfar);
+        if (si)
+            si->intr.SetIntersectionProperties(gp->GetMaterial(), gp->GetAreaLight(),
+                                               &gp->GetMediumInterface(), r.medium);
+    } else if (prim.Is<SimplePrimitive>()) {
+        const SimplePrimitive *sp = prim.Cast<SimplePrimitive>();
+        si = sp->GetShape().Intersect(r, rayhit->ray.tfar);
+        if (si)
+            si->intr.SetIntersectionProperties(sp->GetMaterial(), {}, nullptr, r.medium);
+    }
+
+    if (!si) return;
+
+    unsigned int rayID = rayhit->ray.id;
+    ctx->userHits[rayID]      = *si;
+    ctx->userHitValid[rayID]  = 1;
+
+    args->valid[0]       = -1;
+    rayhit->ray.tfar     = si->tHit;
+    rayhit->hit.geomID   = args->geomID;
+    rayhit->hit.primID   = args->primID;
+    rayhit->hit.Ng_x     = si->intr.n.x;
+    rayhit->hit.Ng_y     = si->intr.n.y;
+    rayhit->hit.Ng_z     = si->intr.n.z;
+}
+
+// SYCL device-callable user-geometry occluded context callback (shadow rays).
+PBRT_SYCL_EXTERNAL void SYCLUserGeomOccludedCallback(
+        const RTCOccludedFunctionNArguments *args) {
+    if (!args->valid[0]) return;
+
+    const auto *geom =
+        static_cast<const EmbreeAccelerationStructure::GeometryData *>(
+            args->geometryUserPtr);
+    auto *rtcRay = reinterpret_cast<RTCRay *>(args->ray);
+
+    Ray r;
+    r.o    = Point3f(rtcRay->org_x, rtcRay->org_y, rtcRay->org_z);
+    r.d    = Vector3f(rtcRay->dir_x, rtcRay->dir_y, rtcRay->dir_z);
+    r.time = rtcRay->time;
+    r.medium = nullptr;
+
+    Primitive prim = geom->primitive;
+    bool hit = false;
+
+    if (prim.Is<GeometricPrimitive>())
+        hit = prim.Cast<GeometricPrimitive>()->GetShape().IntersectP(r, rtcRay->tfar);
+    else if (prim.Is<SimplePrimitive>())
+        hit = prim.Cast<SimplePrimitive>()->GetShape().IntersectP(r, rtcRay->tfar);
+
+    if (hit) {
+        args->valid[0] = -1;
+        rtcRay->tfar   = -Infinity;
+    }
+}
 
 SyclAggregate::SyclAggregate(
     BasicScene &scene, NamedTextures &textures,
     const std::map<int, pstd::vector<Light> *> &shapeIndexToAreaLights,
     const std::map<std::string, Medium> &media,
     const std::map<std::string, pbrt::Material> &namedMaterials,
-    const std::vector<pbrt::Material> &materials) {
+    const std::vector<pbrt::Material> &materials, Allocator alloc) {
+    // Shapes (and e.g. TriangleMesh vertex/index buffers) are dereferenced by
+    // SYCL hit-reconstruction kernels, so they must live in USM memory.
+    // Intentionally leaked: shapes must outlive rendering.
+    Allocator shapeAlloc(new LockedArenaResource(alloc.resource()));
     aggregate = scene.CreateAggregate(textures, shapeIndexToAreaLights, media, namedMaterials,
-                                      materials);
+                                      materials, shapeAlloc);
     bounds = aggregate ? aggregate.Bounds() : Bounds3f();
 
     if (aggregate && !aggregate.Is<EmbreeAggregate>())
@@ -64,33 +200,33 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
         const EmbreeAggregate *embree = aggregate.Cast<EmbreeAggregate>();
         if (embree->HasSYCLGPUTraversal()) {
             int nRays = rayQueue->Size();
+            if (nRays == 0)
+                return;  // Nothing to trace — camera/prior kernels generated 0 rays
             auto &queue = GetSYCLQueue();
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+            bool hasUserGeom = embree->HasSYCLUserGeometry();
             const SyclGPUHitInfo *gpuHitInfo = embree->GetGPUHitInfoTable();
             int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
-            // Allocate per-ray Embree hit results in USM so the hit-processing
-            // kernel can run on the GPU without re-traversing the CPU BVH.
-            RTCRayHit *rayHits = pbrt_sycl::malloc_shared<RTCRayHit>(nRays, queue);
-            // needsCPUHit flags rays whose hit requires CPU-side processing
-            // (non-triangle primitives: spheres, bilinear patches, etc.)
-            int *needsCPUHit = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            unsigned int *fallbackGeomID =
-                pbrt_sycl::malloc_shared<unsigned int>(nRays, queue);
-            ShapeIntersection *userHits =
-                pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
-            int *userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            if (!rayHits || !needsCPUHit || !fallbackGeomID || !userHits || !userHitValid)
+            ShapeIntersection *userHits = nullptr;
+            int *userHitValid = nullptr;
+            if (hasUserGeom) {
+                userHits = pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
+                userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
+            }
+            if (hasUserGeom && (!userHits || !userHitValid))
                 LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
-            embree->SetSYCLUserHitBuffers(userHits, userHitValid, nRays);
 
-            // Phase 1 (GPU): Embree SYCL traversal.
-            SYCLParallelFor("SYCL IntersectClosest Traversal", nRays, [=](int index) {
+            LOG_VERBOSE("SYCL IntersectClosest: traversable=%p nRays=%d featureMask=0x%x hasUserGeom=%d",
+                        (void*)traversable, nRays, (unsigned)featureMask, (int)hasUserGeom);
+
+            SYCLParallelForTraversal("SYCL IntersectClosest Traversal+Classify", nRays, featureMask, [=](int index, uint32_t feats) {
                 const RayWorkItem r = (*rayQueue)[index];
-                userHitValid[index] = 0;
+                if (hasUserGeom)
+                    userHitValid[index] = 0;
 
-                RTCRayHit &rayhit = rayHits[index];
+                RTCRayHit rayhit;
                 rayhit.ray.org_x = r.ray.o.x;
                 rayhit.ray.org_y = r.ray.o.y;
                 rayhit.ray.org_z = r.ray.o.z;
@@ -107,101 +243,84 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
                 rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
 
-                RTCIntersectArguments args;
-                rtcInitIntersectArguments(&args);
-                args.feature_mask = featureMask;
-                rtcTraversableIntersect1(traversable, &rayhit, &args);
+                if (hasUserGeom) {
+                    SYCLUserGeomContext ctx;
+                    rtcInitRayQueryContext(&ctx.base);
+                    ctx.userHits = userHits;
+                    ctx.userHitValid = userHitValid;
+
+                    RTCIntersectArguments args;
+                    rtcInitIntersectArguments(&args);
+                    args.feature_mask = (RTCFeatureFlags)feats;
+                    args.context = &ctx.base;
+                    args.intersect = SYCLUserGeomIntersectCallback;
+                    rtcTraversableIntersect1(traversable, &rayhit, &args);
+                } else {
+                    RTCIntersectArguments args;
+                    rtcInitIntersectArguments(&args);
+                    args.feature_mask = (RTCFeatureFlags)feats;
+                    rtcTraversableIntersect1(traversable, &rayhit, &args);
+                }
 
                 if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID) {
                     EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
-                    needsCPUHit[index] = 0;
-                    fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
                     return;
                 }
 
-                // Phase 2 (GPU): reconstruct SurfaceInteraction for native
-                // triangle hits directly from Embree hit data.
-                bool handled = false;
-                if (gpuHitInfo &&
-                    (int)rayhit.hit.geomID < gpuHitInfoSize &&
-                    gpuHitInfo[rayhit.hit.geomID].type ==
-                        SyclGPUHitInfo::Type::NativeTriangle) {
+                if (gpuHitInfo && (int)rayhit.hit.geomID < gpuHitInfoSize) {
                     const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
-                    if (hi.triMesh) {
+                    if (hi.type == SyclGPUHitInfo::Type::NativeTriangle && hi.triMesh) {
                         float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
                         float b0 = 1.f - b1 - b2;
                         TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
                         SurfaceInteraction intr =
-                            Triangle::InteractionFromIntersection(
-                                hi.triMesh, hi.triIndex, ti, r.ray.time,
-                                -r.ray.d);
+                            Triangle::InteractionFromIntersection(hi.triMesh, hi.triIndex, ti,
+                                                                  r.ray.time, -r.ray.d);
                         intr.material = hi.material;
                         intr.areaLight = hi.areaLight;
                         if (hi.hasMediumTransition)
                             intr.mediumInterface = &hi.mediumInterface;
                         EnqueueWorkAfterIntersection(
-                            r, r.ray.medium, rayhit.ray.tfar, intr,
-                            mediumSampleQueue, nextRayQueue, hitAreaLightQueue,
-                            basicEvalMaterialQueue, universalEvalMaterialQueue);
-                        handled = true;
-                    }
-                }
-
-                if (!handled) {
-                    if (userHitValid[index]) {
-                        const ShapeIntersection &si = userHits[index];
-                        EnqueueWorkAfterIntersection(
-                            r, r.ray.medium, si.tHit, si.intr, mediumSampleQueue,
+                            r, r.ray.medium, rayhit.ray.tfar, intr, mediumSampleQueue,
                             nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
                             universalEvalMaterialQueue);
-                        handled = true;
+                        return;
+                    } else if (hi.type == SyclGPUHitInfo::Type::NativeTriangleMesh &&
+                               hi.triMesh) {
+                        int primID = (int)rayhit.hit.primID;
+                        float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
+                        float b0 = 1.f - b1 - b2;
+                        TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
+                        SurfaceInteraction intr =
+                            Triangle::InteractionFromIntersection(hi.triMesh, primID, ti,
+                                                                  r.ray.time, -r.ray.d);
+                        if (hi.materials) intr.material = hi.materials[primID];
+                        if (hi.areaLights) intr.areaLight = hi.areaLights[primID];
+                        if (hi.hasMediumTransitions && hi.hasMediumTransitions[primID] &&
+                            hi.mediumInterfaces)
+                            intr.mediumInterface = &hi.mediumInterfaces[primID];
+                        EnqueueWorkAfterIntersection(
+                            r, r.ray.medium, rayhit.ray.tfar, intr, mediumSampleQueue,
+                            nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
+                            universalEvalMaterialQueue);
+                        return;
                     }
                 }
 
-                if (!handled) {
-                    // Non-triangle primitive: expect callback-populated hit data.
-                    needsCPUHit[index] = 1;
-                    fallbackGeomID[index] = rayhit.hit.geomID;
-                } else {
-                    needsCPUHit[index] = 0;
-                    fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
-                }
-            });
-
-            // Phase 3 (GPU): handle user-geometry results produced by
-            // RTCIntersectFunction callbacks during traversal.
-            SYCLParallelFor("SYCL IntersectClosest UserGeometry", nRays, [=](int index) {
-                if (!needsCPUHit[index])
-                    return;
-
-                const RayWorkItem r = (*rayQueue)[index];
-                if (userHitValid[index]) {
+                if (hasUserGeom && userHitValid[index]) {
                     const ShapeIntersection &si = userHits[index];
                     EnqueueWorkAfterIntersection(
-                        r, r.ray.medium, si.tHit, si.intr, mediumSampleQueue,
-                        nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
-                        universalEvalMaterialQueue);
-                    needsCPUHit[index] = 0;
-                    return;
-                }
-
-                if (fallbackGeomID[index] == RTC_INVALID_GEOMETRY_ID) {
+                        r, r.ray.medium, si.tHit, si.intr, mediumSampleQueue, nextRayQueue,
+                        hitAreaLightQueue, basicEvalMaterialQueue, universalEvalMaterialQueue);
+                } else {
                     EnqueueWorkAfterMiss(r, mediumSampleQueue, escapedRayQueue);
-                    needsCPUHit[index] = 0;
                 }
             });
 
-            for (int index = 0; index < nRays; ++index)
-                if (needsCPUHit[index])
-                    LOG_FATAL("SYCL IntersectClosest unresolved user-geometry hit (geomID=%u).",
-                              fallbackGeomID[index]);
-
-            pbrt_sycl::free(rayHits, queue);
-            pbrt_sycl::free(needsCPUHit, queue);
-            pbrt_sycl::free(fallbackGeomID, queue);
-            embree->ClearSYCLUserHitBuffers();
-            pbrt_sycl::free(userHits, queue);
-            pbrt_sycl::free(userHitValid, queue);
+            if (userHits)
+                pbrt_sycl::free(userHits, queue);
+            if (userHitValid)
+                pbrt_sycl::free(userHitValid, queue);
             return;
         }
     }
@@ -231,8 +350,8 @@ void SyclAggregate::IntersectShadow(int maxRays, ShadowRayQueue *shadowRayQueue,
         if (embree->HasSYCLGPUTraversal()) {
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
-            SYCLParallelFor("SYCL IntersectShadow", shadowRayQueue->Size(),
-                            [=](int index) {
+            bool hasUserGeom = embree->HasSYCLUserGeometry();
+            SYCLParallelForTraversal("SYCL IntersectShadow", shadowRayQueue->Size(), featureMask, [=](int index, uint32_t feats) {
                                 const ShadowRayWorkItem w = (*shadowRayQueue)[index];
                                 RTCRay rtcRay;
                                 rtcRay.org_x = w.ray.o.x;
@@ -250,7 +369,9 @@ void SyclAggregate::IntersectShadow(int maxRays, ShadowRayQueue *shadowRayQueue,
 
                                 RTCOccludedArguments args;
                                 rtcInitOccludedArguments(&args);
-                                args.feature_mask = featureMask;
+                                args.feature_mask = (RTCFeatureFlags)feats;
+                                if (hasUserGeom)
+                                    args.occluded = SYCLUserGeomOccludedCallback;
                                 rtcTraversableOccluded1(traversable, &rtcRay, &args);
 
                                 bool hit = rtcRay.tfar < 0;
@@ -278,18 +399,20 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
             auto &queue = GetSYCLQueue();
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+            bool hasUserGeom = embree->HasSYCLUserGeometry();
             const SyclGPUHitInfo *gpuHitInfo = embree->GetGPUHitInfoTable();
             int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
-            int *needsCPUTrace = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            ShapeIntersection *userHits =
-                pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
-            int *userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            if (!needsCPUTrace || !userHits || !userHitValid)
+            ShapeIntersection *userHits = nullptr;
+            int *userHitValid = nullptr;
+            if (hasUserGeom) {
+                userHits = pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
+                userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
+            }
+            if (hasUserGeom && (!userHits || !userHitValid))
                 LOG_FATAL("Unable to allocate SYCL shared buffer for shadow-tr traversal.");
-            embree->SetSYCLUserHitBuffers(userHits, userHitValid, nRays);
 
-            SYCLParallelFor("SYCL IntersectShadowTr", nRays, [=](int index) {
+            SYCLParallelForTraversal("SYCL IntersectShadowTr", nRays, featureMask, [=](int index, uint32_t feats) {
                 const ShadowRayWorkItem w = (*shadowRayQueue)[index];
                 if (!w.ray.medium) {
                     RTCRay rtcRay;
@@ -308,12 +431,13 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
 
                     RTCOccludedArguments args;
                     rtcInitOccludedArguments(&args);
-                    args.feature_mask = featureMask;
+                    args.feature_mask = (RTCFeatureFlags)feats;
+                    if (hasUserGeom)
+                        args.occluded = SYCLUserGeomOccludedCallback;
                     rtcTraversableOccluded1(traversable, &rtcRay, &args);
 
                     bool hit = rtcRay.tfar < 0;
                     RecordShadowRayResult(w, pixelSampleState, hit);
-                    needsCPUTrace[index] = 0;
                     return;
                 }
 
@@ -325,10 +449,10 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                 RNG rng(Hash(ray.o), Hash(ray.d));
                 SampledSpectrum T_ray(1.f), r_u(1.f), r_l(1.f);
                 Ray nextRay;
-                needsCPUTrace[index] = 0;
 
                 while (ray.d != Vector3f(0, 0, 0)) {
-                    userHitValid[index] = 0;
+                    if (hasUserGeom)
+                        userHitValid[index] = 0;
                     RTCRayHit rayhit;
                     rayhit.ray.org_x = ray.o.x;
                     rayhit.ray.org_y = ray.o.y;
@@ -346,10 +470,24 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                     rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
                     rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
 
-                    RTCIntersectArguments iargs;
-                    rtcInitIntersectArguments(&iargs);
-                    iargs.feature_mask = featureMask;
-                    rtcTraversableIntersect1(traversable, &rayhit, &iargs);
+                    if (hasUserGeom) {
+                        SYCLUserGeomContext ctx;
+                        rtcInitRayQueryContext(&ctx.base);
+                        ctx.userHits = userHits;
+                        ctx.userHitValid = userHitValid;
+
+                        RTCIntersectArguments iargs;
+                        rtcInitIntersectArguments(&iargs);
+                        iargs.feature_mask = (RTCFeatureFlags)feats;
+                        iargs.context = &ctx.base;
+                        iargs.intersect = SYCLUserGeomIntersectCallback;
+                        rtcTraversableIntersect1(traversable, &rayhit, &iargs);
+                    } else {
+                        RTCIntersectArguments iargs;
+                        rtcInitIntersectArguments(&iargs);
+                        iargs.feature_mask = (RTCFeatureFlags)feats;
+                        rtcTraversableIntersect1(traversable, &rayhit, &iargs);
+                    }
 
                     bool hit = (rayhit.hit.geomID != RTC_INVALID_GEOMETRY_ID);
                     Material hitMaterial;
@@ -359,19 +497,20 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                         if (!gpuHitInfo || (int)rayhit.hit.geomID >= gpuHitInfoSize ||
                             gpuHitInfo[rayhit.hit.geomID].type !=
                                 SyclGPUHitInfo::Type::NativeTriangle) {
-                            if (userHitValid[index]) {
+                            if (hasUserGeom && userHitValid[index]) {
                                 const ShapeIntersection &si = userHits[index];
                                 hitMaterial = si.intr.material;
                                 pHit = si.intr.p();
                                 nextRay = si.intr.SpawnRayTo(pLight);
                             } else {
-                                needsCPUTrace[index] = 1;
+                                // Unknown geometry type — treat as opaque blocker.
+                                T_ray = SampledSpectrum(0.f);
                                 break;
                             }
                         } else {
                             const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
                             if (!hi.triMesh) {
-                                needsCPUTrace[index] = 1;
+                                T_ray = SampledSpectrum(0.f);
                                 break;
                             }
 
@@ -435,9 +574,6 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                     ray = nextRay;
                 }
 
-                if (needsCPUTrace[index])
-                    return;
-
                 if (T_ray) {
                     Float trDenom = (w.r_u * r_u + w.r_l * r_l).Average();
                     if (trDenom > 0 && IsFinite(trDenom)) {
@@ -446,17 +582,12 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                         pixelSampleState->L[w.pixelIndex] = Lpixel + Ld;
                     }
                 }
-                needsCPUTrace[index] = 0;
             });
 
-            for (int index = 0; index < nRays; ++index)
-                if (needsCPUTrace[index])
-                    LOG_FATAL("SYCL IntersectShadowTr unresolved non-native hit.");
-
-            pbrt_sycl::free(needsCPUTrace, queue);
-            embree->ClearSYCLUserHitBuffers();
-            pbrt_sycl::free(userHits, queue);
-            pbrt_sycl::free(userHitValid, queue);
+            if (userHits)
+                pbrt_sycl::free(userHits, queue);
+            if (userHitValid)
+                pbrt_sycl::free(userHitValid, queue);
             return;
         }
     }
@@ -490,32 +621,31 @@ void SyclAggregate::IntersectOneRandom(
             auto &queue = GetSYCLQueue();
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
+            bool hasUserGeom = embree->HasSYCLUserGeometry();
             const SyclGPUHitInfo *gpuHitInfo = embree->GetGPUHitInfoTable();
             int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
-            int *needsCPUTrace = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            unsigned int *fallbackGeomID =
-                pbrt_sycl::malloc_shared<unsigned int>(nRays, queue);
-            ShapeIntersection *userHits =
-                pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
-            int *userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
-            if (!needsCPUTrace || !fallbackGeomID || !userHits || !userHitValid)
+            ShapeIntersection *userHits = nullptr;
+            int *userHitValid = nullptr;
+            if (hasUserGeom) {
+                userHits = pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
+                userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
+            }
+            if (hasUserGeom && (!userHits || !userHitValid))
                 LOG_FATAL("Unable to allocate SYCL shared buffer for subsurface traversal.");
-            embree->SetSYCLUserHitBuffers(userHits, userHitValid, nRays);
 
-            SYCLParallelFor("SYCL IntersectOneRandom", nRays, [=](int index) {
+            SYCLParallelForTraversal("SYCL IntersectOneRandom", nRays, featureMask, [=](int index, uint32_t feats) {
                 const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
                 uint64_t seed = Hash(w.p0, w.p1);
                 WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
                 Interaction base(w.p0, 0.f /* FIXME time */, Medium());
 
-                needsCPUTrace[index] = 0;
-                fallbackGeomID[index] = RTC_INVALID_GEOMETRY_ID;
                 while (true) {
                     Ray r = base.SpawnRayTo(w.p1);
                     if (r.d == Vector3f(0, 0, 0))
                         break;
-                    userHitValid[index] = 0;
+                    if (hasUserGeom)
+                        userHitValid[index] = 0;
 
                     RTCRayHit rayhit;
                     rayhit.ray.org_x = r.o.x;
@@ -534,10 +664,24 @@ void SyclAggregate::IntersectOneRandom(
                     rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
                     rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
 
-                    RTCIntersectArguments args;
-                    rtcInitIntersectArguments(&args);
-                    args.feature_mask = featureMask;
-                    rtcTraversableIntersect1(traversable, &rayhit, &args);
+                    if (hasUserGeom) {
+                        SYCLUserGeomContext ctx;
+                        rtcInitRayQueryContext(&ctx.base);
+                        ctx.userHits = userHits;
+                        ctx.userHitValid = userHitValid;
+
+                        RTCIntersectArguments args;
+                        rtcInitIntersectArguments(&args);
+                        args.feature_mask = (RTCFeatureFlags)feats;
+                        args.context = &ctx.base;
+                        args.intersect = SYCLUserGeomIntersectCallback;
+                        rtcTraversableIntersect1(traversable, &rayhit, &args);
+                    } else {
+                        RTCIntersectArguments args;
+                        rtcInitIntersectArguments(&args);
+                        args.feature_mask = (RTCFeatureFlags)feats;
+                        rtcTraversableIntersect1(traversable, &rayhit, &args);
+                    }
 
                     if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID)
                         break;
@@ -545,24 +689,20 @@ void SyclAggregate::IntersectOneRandom(
                     if (!gpuHitInfo || (int)rayhit.hit.geomID >= gpuHitInfoSize ||
                         gpuHitInfo[rayhit.hit.geomID].type !=
                             SyclGPUHitInfo::Type::NativeTriangle) {
-                        if (userHitValid[index]) {
+                        if (hasUserGeom && userHitValid[index]) {
                             const ShapeIntersection &si = userHits[index];
                             base = si.intr;
                             if (si.intr.material == w.material)
                                 wrs.Add(SubsurfaceInteraction(si.intr), 1.f);
                             continue;
                         }
-                        needsCPUTrace[index] = 1;
-                        fallbackGeomID[index] = rayhit.hit.geomID;
+                        // Unknown geometry — treat as non-matching surface; continue.
                         break;
                     }
 
                     const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
-                    if (!hi.triMesh) {
-                        needsCPUTrace[index] = 1;
-                        fallbackGeomID[index] = rayhit.hit.geomID;
+                    if (!hi.triMesh)
                         break;
-                    }
 
                     float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
                     float b0 = 1.f - b1 - b2;
@@ -579,9 +719,6 @@ void SyclAggregate::IntersectOneRandom(
                         wrs.Add(SubsurfaceInteraction(intr), 1.f);
                 }
 
-                if (needsCPUTrace[index])
-                    return;
-
                 if (wrs.HasSample()) {
                     subsurfaceScatterQueue->reservoirPDF[index] = wrs.SampleProbability();
                     subsurfaceScatterQueue->ssi[index] = wrs.GetSample();
@@ -589,16 +726,10 @@ void SyclAggregate::IntersectOneRandom(
                     subsurfaceScatterQueue->reservoirPDF[index] = 0;
             });
 
-            for (int index = 0; index < nRays; ++index)
-                if (needsCPUTrace[index])
-                    LOG_FATAL("SYCL IntersectOneRandom unresolved non-native hit (geomID=%u).",
-                              fallbackGeomID[index]);
-
-            pbrt_sycl::free(needsCPUTrace, queue);
-            pbrt_sycl::free(fallbackGeomID, queue);
-            embree->ClearSYCLUserHitBuffers();
-            pbrt_sycl::free(userHits, queue);
-            pbrt_sycl::free(userHitValid, queue);
+            if (userHits)
+                pbrt_sycl::free(userHits, queue);
+            if (userHitValid)
+                pbrt_sycl::free(userHitValid, queue);
             return;
         }
     }

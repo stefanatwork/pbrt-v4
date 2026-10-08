@@ -17,7 +17,7 @@
 namespace pbrt {
 
 // WavefrontPathIntegrator Camera Ray Methods
-void WavefrontPathIntegrator::GenerateCameraRays(int y0, Transform movingFromCamera,
+void WavefrontPathIntegrator::GenerateCameraRays(int y0, const Transform *movingFromCamera,
                                                  int sampleIndex) {
 #if defined(PBRT_SYCL_KERNELS_ENABLED)
     if (sampler.Is<IndependentSampler>()) {
@@ -52,7 +52,7 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, Transform movingFromCam
 }
 
 template <typename ConcreteSampler>
-void WavefrontPathIntegrator::GenerateCameraRays(int y0, Transform movingFromCamera,
+void WavefrontPathIntegrator::GenerateCameraRays(int y0, const Transform *movingFromCamera,
                                                  int sampleIndex) {
     auto *integratorSampler = sampler.Cast<ConcreteSampler>();
     auto *psState = &pixelSampleState;
@@ -68,18 +68,21 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, Transform movingFromCam
     RayQueue *rayQueue = CurrentRayQueue(0);
 #if defined(PBRT_SYCL_KERNELS_ENABLED)
     if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
-        const PerspectiveCamera *perspectiveCamera = cameraLocal.Cast<PerspectiveCamera>();
         ConcreteSampler baseSampler = *integratorSampler;
+        Transform movingFromCameraLocal = *movingFromCamera;
         SYCLParallelFor(
             "Generate camera rays", maxQueueSizeLocal,
-            [rayQueue, psState, pixelBoundsLocal, xResolution, y0, sampleIndex,
-             perspectiveCamera, baseSampler, disablePixelJitter, disableWavelengthJitter,
+            [rayQueue, psState, pixelBoundsLocal, xResolution, y0, sampleIndex, filmLocal,
+             filterLocal, cameraLocal, movingFromCameraLocal, baseSampler,
+             disablePixelJitter, disableWavelengthJitter,
              initVisibleSurface](int pixelIndex) {
             Point2i pPixel(pixelBoundsLocal.pMin.x + pixelIndex % xResolution,
                            y0 + pixelIndex / xResolution);
             psState->pPixel[pixelIndex] = pPixel;
-            if (!InsideExclusive(pPixel, pixelBoundsLocal))
+            if (!InsideExclusive(pPixel, pixelBoundsLocal)) {
+                psState->cameraRayWeight[pixelIndex] = SampledSpectrum(0);
                 return;
+            }
 
             ConcreteSampler pixelSampler = baseSampler;
             pixelSampler.StartPixelSample(pPixel, sampleIndex, 0);
@@ -87,7 +90,7 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, Transform movingFromCam
             Float lu = pixelSampler.Get1D();
             if (disableWavelengthJitter)
                 lu = 0.5f;
-            SampledWavelengths lambda = SampledWavelengths::SampleVisible(lu);
+            SampledWavelengths lambda = filmLocal.SampleWavelengths(lu);
 
             CameraSample cameraSample;
             if (disablePixelJitter) {
@@ -96,15 +99,16 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, Transform movingFromCam
                 cameraSample.pLens = Point2f(0.5f, 0.5f);
                 cameraSample.filterWeight = 1;
             } else {
-                Point2f pixelJitter = pixelSampler.GetPixel2D() - Vector2f(0.5f, 0.5f);
-                cameraSample.pFilm = Point2f(pPixel) + pixelJitter + Vector2f(0.5f, 0.5f);
+                FilterSample fs = filterLocal.Sample(pixelSampler.GetPixel2D());
+                cameraSample.pFilm = Point2f(pPixel) + fs.p + Vector2f(0.5f, 0.5f);
                 cameraSample.time = pixelSampler.Get1D();
                 cameraSample.pLens = pixelSampler.Get2D();
-                cameraSample.filterWeight = 1;
+                cameraSample.filterWeight = fs.weight;
             }
 
-            pstd::optional<CameraRay> cameraRay =
-                perspectiveCamera->GenerateRayInline(cameraSample, lambda);
+            pstd::optional<CameraRay> cameraRay = cameraLocal.GenerateRay(cameraSample, lambda);
+            if (cameraRay)
+                cameraRay->ray = movingFromCameraLocal(cameraRay->ray);
 
             psState->L[pixelIndex] = SampledSpectrum(0.f);
             psState->lambda[pixelIndex] = lambda;
@@ -165,7 +169,7 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, Transform movingFromCam
             pstd::optional<CameraRay> cameraRay =
                 cameraLocal.GenerateRay(cameraSample, lambda);
             if (cameraRay)
-                cameraRay->ray = movingFromCamera(cameraRay->ray);
+                cameraRay->ray = (*movingFromCamera)(cameraRay->ray);
 
             // Initialize remainder of _PixelSampleState_ for ray
             psState->L[pixelIndex] = SampledSpectrum(0.f);

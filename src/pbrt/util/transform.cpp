@@ -1089,7 +1089,7 @@ PBRT_CPU_GPU Transform AnimatedTransform::Interpolate(Float time) const {
     return Translate(trans) * Transform(rotate) * Transform(scale);
 }
 
-PBRT_CPU_GPU Bounds3f AnimatedTransform::MotionBounds(const Bounds3f &b) const {
+Bounds3f AnimatedTransform::MotionBounds(const Bounds3f &b) const {
     // Handle easy cases for _Bounds3f_ motion bounds
     if (!actuallyAnimated)
         return startTransform(b);
@@ -1103,7 +1103,7 @@ PBRT_CPU_GPU Bounds3f AnimatedTransform::MotionBounds(const Bounds3f &b) const {
     return bounds;
 }
 
-PBRT_CPU_GPU Bounds3f AnimatedTransform::BoundPointMotion(Point3f p) const {
+Bounds3f AnimatedTransform::BoundPointMotion(Point3f p) const {
     if (!actuallyAnimated)
         return Bounds3f(startTransform(p));
     Bounds3f bounds(startTransform(p), endTransform(p));
@@ -1126,7 +1126,7 @@ PBRT_CPU_GPU Bounds3f AnimatedTransform::BoundPointMotion(Point3f p) const {
     return bounds;
 }
 
-PBRT_CPU_GPU void AnimatedTransform::FindZeros(Float c1, Float c2, Float c3, Float c4, Float c5,
+void AnimatedTransform::FindZeros(Float c1, Float c2, Float c3, Float c4, Float c5,
                                   Float theta, Interval tInterval,
                                   pstd::span<Float> zeros, int *nZeros, int depth) {
     // Evaluate motion derivative in interval form, return if no zeros

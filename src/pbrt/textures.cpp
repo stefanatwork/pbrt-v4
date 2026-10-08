@@ -506,6 +506,8 @@ SampledSpectrum MarbleTexture::Evaluate(TextureEvalContext ctx,
 
 #ifdef PBRT_IS_GPU_CODE
     return RGBAlbedoSpectrum(*RGBColorSpace_sRGB, rgb).Sample(lambda);
+#elif defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+    return RGBAlbedoSpectrum(*GetSYCLsRGB(), rgb).Sample(lambda);
 #else
     return RGBAlbedoSpectrum(*RGBColorSpace::sRGB, rgb).Sample(lambda);
 #endif
@@ -705,7 +707,7 @@ std::string SpectrumPtexTexture::ToString() const {
 }
 
 Float FloatPtexTexture::Evaluate(TextureEvalContext ctx) const {
-#ifdef PBRT_IS_GPU_CODE
+#if defined(PBRT_IS_GPU_CODE) || defined(__SYCL_DEVICE_ONLY__)
     LOG_FATAL("Ptex not supported with GPU renderer");
     return 0;
 #else
@@ -720,7 +722,7 @@ Float FloatPtexTexture::Evaluate(TextureEvalContext ctx) const {
 
 SampledSpectrum SpectrumPtexTexture::Evaluate(TextureEvalContext ctx,
                                               SampledWavelengths lambda) const {
-#ifdef PBRT_IS_GPU_CODE
+#if defined(PBRT_IS_GPU_CODE) || defined(__SYCL_DEVICE_ONLY__)
     LOG_FATAL("Ptex not supported with GPU renderer");
     return SampledSpectrum(0);
 #else

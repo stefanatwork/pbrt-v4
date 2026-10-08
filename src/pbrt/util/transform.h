@@ -84,38 +84,38 @@ class Transform {
     }
 
     template <typename T>
-    PBRT_CPU_GPU Point3<T> operator()(Point3<T> p) const;
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION Point3<T> operator()(Point3<T> p) const;
 
     template <typename T>
     PBRT_CPU_GPU inline Point3<T> ApplyInverse(Point3<T> p) const;
 
     template <typename T>
-    PBRT_CPU_GPU Vector3<T> operator()(Vector3<T> v) const;
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION Vector3<T> operator()(Vector3<T> v) const;
 
     template <typename T>
-    PBRT_CPU_GPU Normal3<T> operator()(Normal3<T>) const;
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION Normal3<T> operator()(Normal3<T>) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Ray operator()(const Ray &r, Float *tMax = nullptr) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RayDifferential operator()(const RayDifferential &r, Float *tMax = nullptr) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Bounds3f operator()(const Bounds3f &b) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Transform operator*(const Transform &t2) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     bool SwapsHandedness() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     explicit Transform(const Frame &frame);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     explicit Transform(Quaternion q);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     explicit operator Quaternion() const;
 
     void Decompose(Vector3f *T, SquareMatrix<4> *R, SquareMatrix<4> *S) const;
@@ -186,26 +186,26 @@ class Transform {
 };
 
 // Transform Function Declarations
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Transform Translate(Vector3f delta);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Transform Scale(Float x, Float y, Float z);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Transform RotateX(Float theta);
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Transform RotateY(Float theta);
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Transform RotateZ(Float theta);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Transform LookAt(Point3f pos, Point3f look, Vector3f up);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Transform Orthographic(Float znear, Float zfar);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Transform Perspective(Float fov, Float znear, Float zfar);
 
 // Transform Inline Functions
@@ -452,7 +452,7 @@ class AnimatedTransform {
     PBRT_CPU_GPU
     bool IsAnimated() const { return actuallyAnimated; }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Ray ApplyInverse(const Ray &r, Float *tMax = nullptr) const;
 
     PBRT_CPU_GPU
@@ -467,7 +467,7 @@ class AnimatedTransform {
             return startTransform.ApplyInverse(v);
         return Interpolate(time).ApplyInverse(v);
     }
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Normal3f operator()(Normal3f n, Float time) const;
     PBRT_CPU_GPU
     Normal3f ApplyInverse(Normal3f n, Float time) const {
@@ -475,13 +475,13 @@ class AnimatedTransform {
             return startTransform.ApplyInverse(n);
         return Interpolate(time).ApplyInverse(n);
     }
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Interaction operator()(const Interaction &it) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Interaction ApplyInverse(const Interaction &it) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SurfaceInteraction operator()(const SurfaceInteraction &it) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SurfaceInteraction ApplyInverse(const SurfaceInteraction &it) const;
     PBRT_CPU_GPU
     bool HasScale() const { return startTransform.HasScale() || endTransform.HasScale(); }
@@ -491,9 +491,9 @@ class AnimatedTransform {
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Transform Interpolate(Float time) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Ray operator()(const Ray &r, Float *tMax = nullptr) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RayDifferential operator()(const RayDifferential &r, Float *tMax = nullptr) const;
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Point3f operator()(Point3f p, Float time) const;

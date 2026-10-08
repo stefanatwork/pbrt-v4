@@ -134,7 +134,7 @@ inline Triplet PixelSensor::ProjectReflectance(Spectrum refl, Spectrum illum, Sp
 class VisibleSurface {
   public:
     // VisibleSurface Public Methods
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     VisibleSurface(const SurfaceInteraction &si, SampledSpectrum albedo,
                    const SampledWavelengths &lambda);
 
@@ -213,7 +213,7 @@ class FilmBase {
         return SampledWavelengths::SampleVisible(u);
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Bounds2f SampleBounds() const;
 
     std::string BaseToString() const;
@@ -281,7 +281,7 @@ class RGBFilm : public FilmBase {
                            Filter filter, const RGBColorSpace *colorSpace,
                            const FileLoc *loc, Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void AddSplat(Point2f p, SampledSpectrum v, const SampledWavelengths &lambda);
 
     void WriteImage(ImageMetadata metadata, Float splatScale = 1);
@@ -329,12 +329,12 @@ class GBufferFilm : public FilmBase {
                                const RGBColorSpace *colorSpace, const FileLoc *loc,
                                Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     PBRT_SYCL_EXTERNAL void
     AddSample(Point2i pFilm, SampledSpectrum L, const SampledWavelengths &lambda,
               const VisibleSurface *visibleSurface, Float weight);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void AddSplat(Point2f p, SampledSpectrum v, const SampledWavelengths &lambda);
 
     PBRT_CPU_GPU
@@ -466,7 +466,7 @@ class SpectralFilm : public FilmBase {
                                 Filter filter, const RGBColorSpace *colorSpace,
                                 const FileLoc *loc, Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void AddSplat(Point2f p, SampledSpectrum v, const SampledWavelengths &lambda);
 
     void WriteImage(ImageMetadata metadata, Float splatScale = 1);

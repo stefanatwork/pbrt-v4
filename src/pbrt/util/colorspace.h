@@ -65,6 +65,12 @@ class RGBColorSpace {
     const RGBToSpectrumTable *rgbToSpectrumTable;
 };
 
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+// Device-side access to RGBColorSpace::sRGB; host statics are not readable
+// from SYCL kernels.
+PBRT_SYCL_DEVICE_FUNCTION const RGBColorSpace *GetSYCLsRGB();
+#endif
+
 #ifdef PBRT_BUILD_GPU_RENDERER
 extern PBRT_CONST RGBColorSpace *RGBColorSpace_sRGB;
 extern PBRT_CONST RGBColorSpace *RGBColorSpace_DCI_P3;

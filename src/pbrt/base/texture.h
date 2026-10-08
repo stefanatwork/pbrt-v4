@@ -13,6 +13,9 @@
 
 namespace pbrt {
 
+// Maximum nesting depth of composite textures evaluated in SYCL kernels.
+constexpr int MaxSYCLTextureDepth = 4;
+
 struct TextureEvalContext;
 
 class FloatConstantTexture;
@@ -51,6 +54,9 @@ class FloatTexture
     std::string ToString() const;
 
     PBRT_CPU_GPU inline Float Evaluate(TextureEvalContext ctx) const;
+
+    template <int Depth>
+    PBRT_CPU_GPU inline Float EvaluateNested(TextureEvalContext ctx) const;
 };
 
 class RGBConstantTexture;
@@ -91,6 +97,10 @@ class SpectrumTexture
 
     PBRT_CPU_GPU inline SampledSpectrum Evaluate(TextureEvalContext ctx,
                                                  SampledWavelengths lambda) const;
+
+    template <int Depth>
+    PBRT_CPU_GPU inline SampledSpectrum EvaluateNested(TextureEvalContext ctx,
+                                                       SampledWavelengths lambda) const;
 };
 
 }  // namespace pbrt

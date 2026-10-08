@@ -53,12 +53,12 @@ Point2f InvertSphericalRectangleSample(Point3f pRef, Point3f v00, Vector3f eu,
 PBRT_SYCL_DEVICE_FUNCTION
 Vector3f SampleHenyeyGreenstein(Vector3f wo, Float g, Point2f u, Float *pdf = nullptr);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Float SampleCatmullRom(pstd::span<const Float> nodes, pstd::span<const Float> f,
                        pstd::span<const Float> cdf, Float sample, Float *fval = nullptr,
                        Float *pdf = nullptr);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Float SampleCatmullRom2D(pstd::span<const Float> nodes1, pstd::span<const Float> nodes2,
                          pstd::span<const Float> values, pstd::span<const Float> cdf,
                          Float alpha, Float sample, Float *fval = nullptr,
@@ -1300,7 +1300,7 @@ class PiecewiseLinear2D {
   private:
     using FloatStorage = pstd::vector<float>;
 
-#if !defined(_MSC_VER) && !defined(__CUDACC__)
+#if !defined(_MSC_VER) && !defined(__CUDACC__) && !defined(PBRT_BUILD_SYCL_BACKEND)
     static constexpr size_t ArraySize = Dimension;
 #else
     static constexpr size_t ArraySize = (Dimension != 0) ? Dimension : 1;

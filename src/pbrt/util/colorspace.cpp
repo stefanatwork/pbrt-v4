@@ -9,6 +9,13 @@
 #endif
 #include <pbrt/options.h>
 
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(PBRT_SYCL_KERNELS_ENABLED) && \
+    __has_include(<sycl/sycl.hpp>)
+#define PBRT_SYCL_COLORSPACE_TABLES
+#include <pbrt/gpu/sycl/device.h>
+#include <sycl/sycl.hpp>
+#endif
+
 // In SYCL builds, promote PBRT_CPU_GPU function definitions in this TU to
 // SYCL_EXTERNAL so they are callable from kernels in other translation units.
 #if defined(PBRT_BUILD_SYCL_BACKEND) && defined(PBRT_SYCL_KERNELS_ENABLED)
@@ -81,6 +88,15 @@ const RGBColorSpace *RGBColorSpace::Lookup(Point2f r, Point2f g, Point2f b, Poin
 }
 
 const RGBColorSpace *RGBColorSpace::sRGB;
+#if defined(PBRT_SYCL_COLORSPACE_TABLES)
+namespace {
+sycl::ext::oneapi::experimental::device_global<const RGBColorSpace *> sRGBSYCL;
+}  // namespace
+
+PBRT_SYCL_DEVICE_FUNCTION const RGBColorSpace *GetSYCLsRGB() {
+    return sRGBSYCL.get();
+}
+#endif
 const RGBColorSpace *RGBColorSpace::DCI_P3;
 const RGBColorSpace *RGBColorSpace::Rec2020;
 const RGBColorSpace *RGBColorSpace::ACES2065_1;
@@ -101,6 +117,12 @@ void RGBColorSpace::Init(Allocator alloc) {
     ACES2065_1 = alloc.new_object<RGBColorSpace>(
         Point2f(.7347, .2653), Point2f(0., 1.), Point2f(.0001, -.077),
         GetNamedSpectrum("illum-acesD60"), RGBToSpectrumTable::ACES2065_1, alloc);
+#if defined(PBRT_SYCL_COLORSPACE_TABLES)
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+        const RGBColorSpace *cs = sRGB;
+        GetSYCLQueue().memcpy(sRGBSYCL, &cs).wait();
+    }
+#endif
 #ifdef PBRT_BUILD_GPU_RENDERER
     if (Options->useGPU) {
         CUDA_CHECK(cudaMemcpyToSymbol(RGBColorSpace_sRGB, &RGBColorSpace::sRGB,

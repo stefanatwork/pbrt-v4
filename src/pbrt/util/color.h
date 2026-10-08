@@ -450,7 +450,7 @@ class sRGBColorEncoding {
     void ToLinear(pstd::span<const uint8_t> vin, pstd::span<Float> vout) const;
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float ToFloatLinear(Float v) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void FromLinear(pstd::span<const Float> vin, pstd::span<uint8_t> vout) const;
 
     std::string ToString() const { return "[ sRGBColorEncoding ]"; }
@@ -458,14 +458,14 @@ class sRGBColorEncoding {
 
 class GammaColorEncoding {
   public:
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     GammaColorEncoding(Float gamma);
 
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void ToLinear(pstd::span<const uint8_t> vin, pstd::span<Float> vout) const;
     PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float ToFloatLinear(Float v) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void FromLinear(pstd::span<const Float> vin, pstd::span<uint8_t> vout) const;
 
     std::string ToString() const;

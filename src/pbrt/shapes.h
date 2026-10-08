@@ -22,6 +22,14 @@
 #include <memory>
 #include <vector>
 
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(PBRT_SYCL_KERNELS_ENABLED) && \
+    defined(__has_include)
+#if __has_include(<sycl/sycl.hpp>)
+#include <sycl/sycl.hpp>
+#define PBRT_SYCL_MESH_TABLES 1
+#endif
+#endif
+
 namespace pbrt {
 
 // ShapeSample Definition
@@ -47,11 +55,11 @@ struct ShapeSampleContext {
     PBRT_CPU_GPU
     Point3f p() const { return Point3f(pi); }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Point3f OffsetRayOrigin(Vector3f w) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Point3f OffsetRayOrigin(Point3f pt) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Ray SpawnRay(Vector3f w) const;
 
     Point3fi pi;
@@ -127,7 +135,7 @@ class Sphere {
           thetaZMax(std::acos(Clamp(std::max(zMin, zMax) / radius, -1, 1))),
           phiMax(Radians(Clamp(phiMax, 0, 360))) {}
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Bounds3f Bounds() const;
 
     PBRT_CPU_GPU
@@ -283,7 +291,7 @@ class Sphere {
     PBRT_CPU_GPU
     Float Area() const { return phiMax * radius * (zMax - zMin); }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<ShapeSample> Sample(Point2f u) const;
 
     PBRT_CPU_GPU
@@ -426,10 +434,10 @@ class Disk {
     PBRT_CPU_GPU
     Float Area() const { return phiMax * 0.5f * (Sqr(radius) - Sqr(innerRadius)); }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Bounds3f Bounds() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     DirectionCone NormalBounds() const;
 
     PBRT_CPU_GPU
@@ -582,7 +590,7 @@ class Cylinder {
                             const ParameterDictionary &parameters, const FileLoc *loc,
                             Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Bounds3f Bounds() const;
 
     std::string ToString() const;
@@ -815,6 +823,12 @@ inline Cylinder::Cylinder(const Transform *renderFromObject,
 #if defined(PBRT_BUILD_GPU_RENDERER) && defined(__CUDACC__)
 extern PBRT_GPU pstd::vector<const TriangleMesh *> *allTriangleMeshesGPU;
 #endif
+#if defined(PBRT_SYCL_MESH_TABLES)
+// Device-visible copies of Triangle::allMeshes / BilinearPatch::allMeshes;
+// host statics cannot be read from SYCL kernels.
+PBRT_SYCL_DEVICE_FUNCTION const TriangleMesh *GetSYCLTriangleMesh(int meshIndex);
+PBRT_SYCL_DEVICE_FUNCTION const BilinearPatchMesh *GetSYCLBilinearMesh(int meshIndex);
+#endif
 
 // TriangleIntersection Definition
 struct TriangleIntersection {
@@ -824,7 +838,7 @@ struct TriangleIntersection {
 };
 
 // Triangle Function Declarations
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 pstd::optional<TriangleIntersection> IntersectTriangle(const Ray &ray, Float tMax,
                                                        Point3f p0, Point3f p1,
                                                        Point3f p2);
@@ -840,13 +854,13 @@ class Triangle {
 
     static void Init(Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Bounds3f Bounds() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<ShapeIntersection> Intersect(const Ray &ray,
                                                 Float tMax = Infinity) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     bool IntersectP(const Ray &ray, Float tMax = Infinity) const;
 
     PBRT_CPU_GPU
@@ -859,7 +873,7 @@ class Triangle {
         return 0.5f * Length(Cross(p1 - p0, p2 - p0));
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     DirectionCone NormalBounds() const;
 
     std::string ToString() const;
@@ -1184,6 +1198,8 @@ class Triangle {
     const TriangleMesh *GetMesh() const {
 #ifdef PBRT_IS_GPU_CODE
         return (*allTriangleMeshesGPU)[meshIndex];
+#elif defined(PBRT_SYCL_MESH_TABLES) && defined(__SYCL_DEVICE_ONLY__)
+        return GetSYCLTriangleMesh(meshIndex);
 #else
         return (*allMeshes)[meshIndex];
 #endif
@@ -1230,21 +1246,21 @@ class Curve {
                                       const ParameterDictionary &parameters,
                                       const FileLoc *loc, Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Bounds3f Bounds() const;
     pstd::optional<ShapeIntersection> Intersect(const Ray &ray, Float tMax) const;
     bool IntersectP(const Ray &ray, Float tMax) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float Area() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<ShapeSample> Sample(Point2f u) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float PDF(const Interaction &) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<ShapeSample> Sample(const ShapeSampleContext &ctx, Point2f u) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float PDF(const ShapeSampleContext &ctx, Vector3f wi) const;
 
     std::string ToString() const;
@@ -1372,29 +1388,29 @@ class BilinearPatch {
     static pstd::vector<Shape> CreatePatches(const BilinearPatchMesh *mesh,
                                              Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Bounds3f Bounds() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<ShapeIntersection> Intersect(const Ray &ray,
                                                 Float tMax = Infinity) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     bool IntersectP(const Ray &ray, Float tMax = Infinity) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<ShapeSample> Sample(const ShapeSampleContext &ctx, Point2f u) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float PDF(const ShapeSampleContext &ctx, Vector3f wi) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<ShapeSample> Sample(Point2f u) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float PDF(const Interaction &) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     DirectionCone NormalBounds() const;
 
     std::string ToString() const;
@@ -1512,6 +1528,8 @@ class BilinearPatch {
     const BilinearPatchMesh *GetMesh() const {
 #ifdef PBRT_IS_GPU_CODE
         return (*allBilinearMeshesGPU)[meshIndex];
+#elif defined(PBRT_SYCL_MESH_TABLES) && defined(__SYCL_DEVICE_ONLY__)
+        return GetSYCLBilinearMesh(meshIndex);
 #else
         return (*allMeshes)[meshIndex];
 #endif
@@ -1596,5 +1614,19 @@ PBRT_CPU_GPU inline DirectionCone Shape::NormalBounds() const {
 }
 
 }  // namespace pbrt
+
+// Device-only stubs for out-of-line shapes that should never reach the
+// SYCL user-geometry callback (Triangle/BilinearPatch use native Embree
+// traversal; Curve is not GPU-supported).
+#ifdef __SYCL_DEVICE_ONLY__
+namespace pbrt {
+inline pstd::optional<ShapeIntersection> Triangle::Intersect(const Ray &, Float) const { return {}; }
+inline bool Triangle::IntersectP(const Ray &, Float) const { return false; }
+inline pstd::optional<ShapeIntersection> BilinearPatch::Intersect(const Ray &, Float) const { return {}; }
+inline bool BilinearPatch::IntersectP(const Ray &, Float) const { return false; }
+inline pstd::optional<ShapeIntersection> Curve::Intersect(const Ray &, Float) const { return {}; }
+inline bool Curve::IntersectP(const Ray &, Float) const { return false; }
+}  // namespace pbrt
+#endif  // __SYCL_DEVICE_ONLY__
 
 #endif  // PBRT_SHAPES_H

@@ -16,6 +16,9 @@
 
 #include <embree4/rtcore_ray.h>
 #include <embree4/rtcore_scene.h>
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+#include <embree4/rtcore_device.h>
+#endif
 
 #include <cassert>
 #include <cmath>
@@ -243,6 +246,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         scene = nullptr;
         return;
     }
+    this->prims = prims;
 
     // Create Embree device
 #if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
@@ -284,10 +288,27 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     geometries.reserve(prims.size());
 #if defined(PBRT_BUILD_SYCL_BACKEND)
     syclFeatureMask = RTC_FEATURE_FLAG_NONE;
-    bool usingSYCLEmbreeDevice =
-        Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
-        SYCLRuntimeAvailable() && SYCLIsInitialized();
 #endif
+
+    // Group Triangle primitives by TriangleMesh so that we create one Embree
+    // geometry per mesh instead of one per triangle. This avoids 100K+ geometries
+    // and is needed for both CPU and SYCL paths.
+    std::unordered_map<const TriangleMesh *, int> meshGroupMap;
+    for (size_t i = 0; i < prims.size(); ++i) {
+        const Triangle *tri = GetTriangleShape(prims[i]);
+        if (!tri) continue;
+        const TriangleMesh *mesh = tri->GetMeshForEmbree();
+        if (!mesh) continue;
+        auto it = meshGroupMap.find(mesh);
+        if (it == meshGroupMap.end()) {
+            meshGroupMap.emplace(mesh, (int)meshGroups.size());
+            meshGroups.push_back({});
+            meshGroups.back().mesh = mesh;
+            it = meshGroupMap.find(mesh);
+        }
+        meshGroups[it->second].primIndices.push_back((int)i);
+        meshGroups[it->second].triIndices.push_back(tri->GetTriangleIndex());
+    }
 
     auto createNonInstancedGeometry = [&](GeometryData &geom) {
         RTCGeometry rtcGeom = nullptr;
@@ -332,12 +353,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             indices[2] = 2;
 
             rtcSetGeometryUserData(rtcGeom, (void *)&geom);
-#if defined(PBRT_BUILD_SYCL_BACKEND)
-            if (!usingSYCLEmbreeDevice)
-                rtcSetGeometryOccludedFilterFunction(rtcGeom, TriangleOccludedFilterFunc);
-#else
             rtcSetGeometryOccludedFilterFunction(rtcGeom, TriangleOccludedFilterFunc);
-#endif
 
             geom.nativeTriangle = true;
 #if defined(PBRT_BUILD_SYCL_BACKEND)
@@ -416,7 +432,8 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 ErrorExit("Failed to create Embree user geometry");
             }
 #if defined(PBRT_BUILD_SYCL_BACKEND)
-            syclFeatureMask = RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_USER_GEOMETRY);
+            syclFeatureMask = RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_USER_GEOMETRY_CALLBACK_IN_ARGUMENTS);
+            syclHasUserGeometry = true;
 #endif
 
             rtcSetGeometryUserPrimitiveCount(rtcGeom, 1);
@@ -478,6 +495,14 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             rtcSetGeometryTransform(rtcGeom, 0, RTC_FORMAT_FLOAT4X4_COLUMN_MAJOR,
                                     mColMajor);
         } else {
+            // Triangle primitives that belong to a mesh group are handled as a single
+            // mesh geometry — skip per-triangle geometry creation.
+            const Triangle *tri = GetTriangleShape(geom.primitive);
+            if (tri && tri->GetMeshForEmbree() &&
+                meshGroupMap.count(tri->GetMeshForEmbree())) {
+                // geomID stays RTC_INVALID_GEOMETRY_ID; mesh group handles this prim.
+                continue;
+            }
             rtcGeom = createNonInstancedGeometry(geom);
         }
 
@@ -488,14 +513,63 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         rtcReleaseGeometry(rtcGeom);
     }
 
+    // Create one Embree geometry per TriangleMesh group to avoid O(triangles)
+    // geometries. This is used for both CPU and SYCL paths.
+    for (int gi = 0; gi < (int)meshGroups.size(); ++gi) {
+        const MeshGroup &group = meshGroups[gi];
+        const TriangleMesh *mesh = group.mesh;
+
+        RTCGeometry rtcGeom = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
+        if (!rtcGeom)
+            ErrorExit("Failed to create Embree mesh geometry");
+
+        float *vertices = (float *)rtcSetNewGeometryBuffer(
+            rtcGeom, RTC_BUFFER_TYPE_VERTEX, 0, RTC_FORMAT_FLOAT3,
+            3 * sizeof(float), mesh->nVertices);
+        for (int vi = 0; vi < mesh->nVertices; ++vi) {
+            vertices[3 * vi + 0] = mesh->p[vi].x;
+            vertices[3 * vi + 1] = mesh->p[vi].y;
+            vertices[3 * vi + 2] = mesh->p[vi].z;
+        }
+
+        unsigned int *indices = (unsigned int *)rtcSetNewGeometryBuffer(
+            rtcGeom, RTC_BUFFER_TYPE_INDEX, 0, RTC_FORMAT_UINT3,
+            3 * sizeof(unsigned int), mesh->nTriangles);
+        for (int ti = 0; ti < mesh->nTriangles; ++ti) {
+            indices[3 * ti + 0] = mesh->vertexIndices[3 * ti + 0];
+            indices[3 * ti + 1] = mesh->vertexIndices[3 * ti + 1];
+            indices[3 * ti + 2] = mesh->vertexIndices[3 * ti + 2];
+        }
+
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+        syclFeatureMask = RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_TRIANGLE);
+#endif
+        rtcCommitGeometry(rtcGeom);
+        unsigned int geomID = rtcAttachGeometry(scene, rtcGeom);
+        rtcReleaseGeometry(rtcGeom);
+        meshGeomEntries.push_back({geomID, gi});
+    }
+
     rtcCommitScene(scene);
 
 #if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
     if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
         SYCLRuntimeAvailable() && SYCLIsInitialized()) {
         auto &queue = GetSYCLQueue();
+        // Re-commit the scene using our pbrt SYCL queue so that Embree's device-side
+        // scene data (BVH buffer, geometry_data, scene_device) is uploaded on the
+        // same queue that we will use for traversal kernels.  This ensures the GPU
+        // can access the scene/BVH data before we launch any ray-tracing kernels.
+        try {
+            sycl::event commitEvent = rtcCommitSceneWithQueue(scene, queue);
+            commitEvent.wait_and_throw();
+        } catch (const std::exception &e) {
+            LOG_FATAL("Embree SYCL RTAS build failed: %s", e.what());
+        }
+        LOG_VERBOSE("Embree SYCL RTAS build complete.");
         if (syclTraversalSupported)
             syclTraversable = rtcGetSceneTraversable(scene);
+        LOG_VERBOSE("Embree SYCL traversable: %p (supported=%d)", (void*)syclTraversable, (int)syclTraversalSupported);
         if (syclTraversalSupported && !syclTraversable)
             Warning("Embree SYCL scene traversable creation failed; SYCL traversal is "
                     "unavailable for this scene/device.");
@@ -509,6 +583,9 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             for (const auto &g : geometries)
                 if (g.geomID != RTC_INVALID_GEOMETRY_ID)
                     maxGeomID = std::max(maxGeomID, g.geomID);
+            for (const auto &me : meshGeomEntries)
+                if (me.geomID != RTC_INVALID_GEOMETRY_ID)
+                    maxGeomID = std::max(maxGeomID, me.geomID);
 
             gpuHitInfoTableSize = int(maxGeomID) + 1;
             gpuHitInfoTable = pbrt_sycl::malloc_shared<SyclGPUHitInfo>(
@@ -553,6 +630,55 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 }
                 // UserPrimitive entries stay as default (CPU fallback).
             }
+
+            // Fill NativeTriangleMesh entries for mesh-grouped geometries.
+            for (const auto &me : meshGeomEntries) {
+                if (me.geomID == RTC_INVALID_GEOMETRY_ID ||
+                    me.geomID >= (unsigned int)gpuHitInfoTableSize) continue;
+                const MeshGroup &group = meshGroups[me.groupIndex];
+                SyclGPUHitInfo &info = gpuHitInfoTable[me.geomID];
+                info.type = SyclGPUHitInfo::Type::NativeTriangleMesh;
+                info.triMesh = group.mesh;
+
+                int nTri = group.mesh->nTriangles;
+                Material *matsArr = pbrt_sycl::malloc_shared<Material>(nTri, queue);
+                Light *alsArr = pbrt_sycl::malloc_shared<Light>(nTri, queue);
+                bool *hasMedArr = pbrt_sycl::malloc_shared<bool>(nTri, queue);
+                MediumInterface *medArr =
+                    pbrt_sycl::malloc_shared<MediumInterface>(nTri, queue);
+                if (!matsArr || !alsArr || !hasMedArr || !medArr)
+                    LOG_FATAL("Failed to allocate per-triangle metadata arrays for SYCL");
+
+                for (int ti = 0; ti < nTri; ++ti) {
+                    new (&matsArr[ti]) Material{};
+                    new (&alsArr[ti]) Light{};
+                    hasMedArr[ti] = false;
+                    new (&medArr[ti]) MediumInterface{};
+                }
+                for (int k = 0; k < (int)group.primIndices.size(); ++k) {
+                    int primIdx = group.primIndices[k];
+                    int triIdx  = group.triIndices[k];
+                    const Primitive &prim = prims[primIdx];
+                    if (const GeometricPrimitive *gp = prim.Cast<GeometricPrimitive>()) {
+                        matsArr[triIdx]   = gp->GetMaterial();
+                        alsArr[triIdx]    = gp->GetAreaLight();
+                        medArr[triIdx]    = gp->GetMediumInterface();
+                        hasMedArr[triIdx] = gp->GetMediumInterface().IsMediumTransition();
+                    } else if (const SimplePrimitive *sp = prim.Cast<SimplePrimitive>()) {
+                        matsArr[triIdx] = sp->GetMaterial();
+                    }
+                }
+
+                info.materials           = matsArr;
+                info.areaLights          = alsArr;
+                info.hasMediumTransitions = hasMedArr;
+                info.mediumInterfaces    = medArr;
+
+                gpuPerMeshArrays.push_back(matsArr);
+                gpuPerMeshArrays.push_back(alsArr);
+                gpuPerMeshArrays.push_back(hasMedArr);
+                gpuPerMeshArrays.push_back(medArr);
+            }
         }
     }
 #endif
@@ -572,6 +698,9 @@ EmbreeAccelerationStructure::~EmbreeAccelerationStructure() {
         pbrt_sycl::free(gpuHitInfoTable, GetSYCLQueue());
         gpuHitInfoTable = nullptr;
     }
+    for (void *ptr : gpuPerMeshArrays)
+        pbrt_sycl::free(ptr, GetSYCLQueue());
+    gpuPerMeshArrays.clear();
 #endif
 }
 
@@ -630,14 +759,40 @@ pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
     if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID)
         return {};
 
-    auto iter = geomIDToIndex.find(rayhit.hit.geomID);
-    if (iter == geomIDToIndex.end())
+    unsigned int geomID = rayhit.hit.geomID;
+    unsigned int primID = rayhit.hit.primID;
+    const Primitive *prim = nullptr;
+
+    auto iter = geomIDToIndex.find(geomID);
+    if (iter != geomIDToIndex.end()) {
+        const GeometryData &geom = geometries[iter->second];
+        prim = &geom.primitive;
+    } else {
+        // Check mesh grouped geometries
+        for (const auto &me : meshGeomEntries) {
+            if (me.geomID == geomID) {
+                const MeshGroup &group = meshGroups[me.groupIndex];
+                // Find primitive for this triangle index
+                for (size_t k = 0; k < group.triIndices.size(); ++k) {
+                    if ((unsigned int)group.triIndices[k] == primID) {
+                        int primIdx = group.primIndices[k];
+                        if (primIdx >= 0 && primIdx < (int)prims.size()) {
+                            prim = &prims[primIdx];
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if (!prim)
         return {};
 
-    const GeometryData &geom = geometries[iter->second];
     Float candidateTMax = std::min(
         tMax, Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f);
-    return geom.primitive.Intersect(ray, candidateTMax);
+    return prim->Intersect(ray, candidateTMax);
 }
 
 bool EmbreeAccelerationStructure::IntersectP(const Ray &ray, Float tMax) const {
@@ -762,6 +917,10 @@ const SyclGPUHitInfo *EmbreeAggregate::GetGPUHitInfoTable() const {
 
 int EmbreeAggregate::GetGPUHitInfoTableSize() const {
     return accelStructure ? accelStructure->GetGPUHitInfoTableSize() : 0;
+}
+
+bool EmbreeAggregate::HasSYCLUserGeometry() const {
+    return accelStructure && accelStructure->HasSYCLUserGeometry();
 }
 #endif
 

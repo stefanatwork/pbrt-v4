@@ -889,7 +889,7 @@ class Interval {
                 std::max({hp[0], hp[1], hp[2], hp[3]})};
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Interval operator/(Interval i) const;
 
     PBRT_CPU_GPU bool operator==(Interval i) const {
@@ -1293,7 +1293,7 @@ class SquareMatrix {
             for (int j = 0; j < N; ++j)
                 m[i][j] = mat[i][j];
     }
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SquareMatrix(pstd::span<const Float> t);
     template <typename... Args>
     PBRT_CPU_GPU SquareMatrix(Float v, Args... args) {
@@ -1367,7 +1367,7 @@ class SquareMatrix {
         return false;
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     bool IsIdentity() const;
 
     std::string ToString() const;
@@ -1413,7 +1413,7 @@ PBRT_CPU_GPU inline Tresult Mul(const SquareMatrix<N> &m, const T &v) {
 }
 
 template <int N>
-PBRT_CPU_GPU Float Determinant(const SquareMatrix<N> &m);
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION Float Determinant(const SquareMatrix<N> &m);
 
 template <>
 PBRT_CPU_GPU inline Float Determinant(const SquareMatrix<3> &m) {
@@ -1427,7 +1427,7 @@ PBRT_CPU_GPU inline Float Determinant(const SquareMatrix<3> &m) {
 template <int N>
 PBRT_CPU_GPU inline SquareMatrix<N> Transpose(const SquareMatrix<N> &m);
 template <int N>
-PBRT_CPU_GPU pstd::optional<SquareMatrix<N>> Inverse(const SquareMatrix<N> &);
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION pstd::optional<SquareMatrix<N>> Inverse(const SquareMatrix<N> &);
 
 template <int N>
 PBRT_CPU_GPU SquareMatrix<N> InvertOrExit(const SquareMatrix<N> &m) {
@@ -1515,7 +1515,7 @@ PBRT_CPU_GPU inline SquareMatrix<N>::SquareMatrix(pstd::span<const Float> t) {
 }
 
 template <int N>
-PBRT_CPU_GPU SquareMatrix<N> operator*(const SquareMatrix<N> &m1,
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION SquareMatrix<N> operator*(const SquareMatrix<N> &m1,
                                        const SquareMatrix<N> &m2);
 
 template <>

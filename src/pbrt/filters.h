@@ -190,7 +190,7 @@ class LanczosSincFilter {
     PBRT_CPU_GPU
     FilterSample Sample(Point2f u) const { return sampler.Sample(u); }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float Integral() const;
 
   private:

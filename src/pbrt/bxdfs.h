@@ -189,14 +189,14 @@ class DielectricBxDF {
                (mfDistrib.EffectivelySmooth() ? BxDFFlags::Specular : BxDFFlags::Glossy);
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<BSDFSample> Sample_f(
         Vector3f wo, Float uc, Point2f u, TransportMode mode,
         BxDFReflTransFlags sampleFlags = BxDFReflTransFlags::All) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum f(Vector3f wo, Vector3f wi, TransportMode mode) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float PDF(Vector3f wo, Vector3f wi, TransportMode mode,
               BxDFReflTransFlags sampleFlags = BxDFReflTransFlags::All) const;
 
@@ -931,16 +931,16 @@ class HairBxDF {
   public:
     // HairBxDF Public Methods
     HairBxDF() = default;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     HairBxDF(Float h, Float eta, const SampledSpectrum &sigma_a, Float beta_m,
              Float beta_n, Float alpha);
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum f(Vector3f wo, Vector3f wi, TransportMode mode) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<BSDFSample> Sample_f(Vector3f wo, Float uc, Point2f u,
                                         TransportMode mode,
                                         BxDFReflTransFlags sampleFlags) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float PDF(Vector3f wo, Vector3f wi, TransportMode mode,
               BxDFReflTransFlags sampleFlags) const;
 
@@ -954,9 +954,9 @@ class HairBxDF {
     PBRT_CPU_GPU
     BxDFFlags Flags() const { return BxDFFlags::GlossyReflection; }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     static RGBUnboundedSpectrum SigmaAFromConcentration(Float ce, Float cp);
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     static SampledSpectrum SigmaAFromReflectance(const SampledSpectrum &c, Float beta_n,
                                                  const SampledWavelengths &lambda);
 
@@ -1015,7 +1015,7 @@ class HairBxDF {
         return TrimmedLogistic(dphi, s, -Pi, Pi);
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::array<Float, pMax + 1> ApPDF(Float cosTheta_o) const;
 
     // HairBxDF Private Members
@@ -1039,14 +1039,14 @@ class MeasuredBxDF {
     static MeasuredBxDFData *BRDFDataFromFile(const std::string &filename,
                                               Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum f(Vector3f wo, Vector3f wi, TransportMode mode) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<BSDFSample> Sample_f(Vector3f wo, Float uc, Point2f u,
                                         TransportMode mode,
                                         BxDFReflTransFlags sampleFlags) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float PDF(Vector3f wo, Vector3f wi, TransportMode mode,
               BxDFReflTransFlags sampleFlags) const;
 
@@ -1170,8 +1170,12 @@ PBRT_CPU_GPU inline void BxDF::Regularize() {
     return Dispatch(regularize);
 }
 
+// Explicit instantiations are host-only in SYCL builds, so let kernels
+// instantiate LayeredBxDF members implicitly.
+#ifndef PBRT_BUILD_SYCL_BACKEND
 extern template class LayeredBxDF<DielectricBxDF, DiffuseBxDF, true>;
 extern template class LayeredBxDF<DielectricBxDF, ConductorBxDF, true>;
+#endif
 
 }  // namespace pbrt
 

@@ -9,7 +9,60 @@
 #include <pbrt/util/log.h>
 #include <pbrt/util/print.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
 namespace pbrt {
+
+namespace {
+struct KernelStat {
+    double seconds = 0;
+    int64_t launches = 0;
+};
+std::mutex kernelStatsMutex;
+std::map<std::string, KernelStat> *kernelStats;
+
+void PrintSYCLKernelStats() {
+    std::lock_guard<std::mutex> lock(kernelStatsMutex);
+    if (!kernelStats)
+        return;
+    std::vector<std::pair<std::string, KernelStat>> v(kernelStats->begin(),
+                                                      kernelStats->end());
+    std::sort(v.begin(), v.end(),
+              [](auto &a, auto &b) { return a.second.seconds > b.second.seconds; });
+    double total = 0;
+    for (auto &e : v)
+        total += e.second.seconds;
+    fprintf(stderr, "\nSYCL kernel statistics (total %.3f s):\n", total);
+    for (auto &e : v)
+        fprintf(stderr, "  %-60s %10.3f s %6.2f%% %9lld launches\n", e.first.c_str(),
+                e.second.seconds, 100 * e.second.seconds / total,
+                (long long)e.second.launches);
+}
+}  // namespace
+
+bool SYCLKernelStatsEnabled() {
+    static const bool enabled = [] {
+        const char *e = getenv("PBRT_SYCL_KERNEL_STATS");
+        return e && atoi(e) != 0;
+    }();
+    return enabled;
+}
+
+void SYCLRecordKernelTime(const char *description, double seconds) {
+    std::lock_guard<std::mutex> lock(kernelStatsMutex);
+    if (!kernelStats) {
+        kernelStats = new std::map<std::string, KernelStat>;
+        atexit(PrintSYCLKernelStats);
+    }
+    KernelStat &s = (*kernelStats)[description ? description : "unnamed kernel"];
+    s.seconds += seconds;
+    ++s.launches;
+}
 
 #if PBRT_HAVE_SYCL_HEADERS
 

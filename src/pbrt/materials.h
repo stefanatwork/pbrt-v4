@@ -583,7 +583,7 @@ class CoatedDiffuseMaterial {
     }
 
     template <typename TextureEvaluator>
-    PBRT_CPU_GPU CoatedDiffuseBxDF GetBxDF(TextureEvaluator texEval,
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION CoatedDiffuseBxDF GetBxDF(TextureEvaluator texEval,
                                            const MaterialEvalContext &ctx,
                                            SampledWavelengths &lambda) const;
 
@@ -657,7 +657,7 @@ class CoatedConductorMaterial {
     }
 
     template <typename TextureEvaluator>
-    PBRT_CPU_GPU CoatedConductorBxDF GetBxDF(TextureEvaluator texEval,
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION CoatedConductorBxDF GetBxDF(TextureEvaluator texEval,
                                              const MaterialEvalContext &ctx,
                                              SampledWavelengths &lambda) const;
 

@@ -32,8 +32,9 @@ namespace pbrt {
 // reconstruct the full SurfaceInteraction without re-traversing the CPU BVH.
 struct SyclGPUHitInfo {
     enum class Type : uint8_t {
-        NativeTriangle,  // Embree RTC_GEOMETRY_TYPE_TRIANGLE geometry
-        UserPrimitive,   // User / curve / bilinear / quadric – CPU fallback
+        NativeTriangle,     // One Embree geom per triangle (legacy single-tri path)
+        UserPrimitive,      // User / curve / bilinear / quadric – CPU fallback
+        NativeTriangleMesh, // One Embree geom per entire TriangleMesh (grouped path)
     } type = Type::UserPrimitive;
 
     // For NativeTriangle: pointer to the shared TriangleMesh (in USM) and
@@ -41,11 +42,19 @@ struct SyclGPUHitInfo {
     const TriangleMesh *triMesh = nullptr;
     int triIndex = 0;
 
-    // Per-primitive material and emitter data.
+    // Per-primitive material and emitter data (NativeTriangle path).
     Material material;
     Light areaLight;
     MediumInterface mediumInterface;
     bool hasMediumTransition = false;
+
+    // Per-triangle metadata arrays for NativeTriangleMesh path.
+    // Length = triMesh->nTriangles, indexed by rayhit.hit.primID.
+    // Allocated as USM shared memory (valid on GPU).
+    const Material *materials = nullptr;
+    const Light *areaLights = nullptr;
+    const bool *hasMediumTransitions = nullptr;
+    const MediumInterface *mediumInterfaces = nullptr;
 };
 #endif  // PBRT_BUILD_SYCL_BACKEND
 
@@ -76,6 +85,7 @@ class EmbreeAccelerationStructure {
     }
     RTCTraversable GetSYCLTraversable() const { return syclTraversable; }
     RTCFeatureFlags GetSYCLFeatureMask() const { return syclFeatureMask; }
+    bool HasSYCLUserGeometry() const { return syclHasUserGeometry; }
 
     // GPU hit-info table: indexed by geomID, allocated in USM shared memory.
     const SyclGPUHitInfo *GetGPUHitInfoTable() const { return gpuHitInfoTable; }
@@ -83,18 +93,33 @@ class EmbreeAccelerationStructure {
 #endif
 
   private:
+    struct MeshGroup {
+        const TriangleMesh *mesh = nullptr;
+        std::vector<int> primIndices;
+        std::vector<int> triIndices;
+    };
+    struct MeshGeomEntry {
+        unsigned int geomID;
+        int groupIndex;
+    };
+
+    std::vector<Primitive> prims;
     std::vector<GeometryData> geometries;
     std::deque<GeometryData> instanceGeometries;
     std::vector<RTCScene> instanceScenes;
     std::unordered_map<unsigned int, size_t> geomIDToIndex;
+    std::vector<MeshGroup> meshGroups;
+    std::vector<MeshGeomEntry> meshGeomEntries;
     RTCDevice device = nullptr;
     RTCScene scene = nullptr;
 #if defined(PBRT_BUILD_SYCL_BACKEND)
     RTCTraversable syclTraversable = nullptr;
     RTCFeatureFlags syclFeatureMask = RTC_FEATURE_FLAG_ALL;
     bool syclTraversalSupported = true;
+    bool syclHasUserGeometry = false;
     SyclGPUHitInfo *gpuHitInfoTable = nullptr;
     int gpuHitInfoTableSize = 0;
+    pstd::vector<void *> gpuPerMeshArrays;  // USM allocations for per-mesh per-tri metadata
     ShapeIntersection *syclUserHitBuffer = nullptr;
     int *syclUserHitValidBuffer = nullptr;
     int syclUserHitBufferSize = 0;
@@ -123,6 +148,7 @@ class EmbreeAggregate {
     RTCFeatureFlags GetSYCLFeatureMask() const;
     const SyclGPUHitInfo *GetGPUHitInfoTable() const;
     int GetGPUHitInfoTableSize() const;
+    bool HasSYCLUserGeometry() const;
 #endif
 
   private:

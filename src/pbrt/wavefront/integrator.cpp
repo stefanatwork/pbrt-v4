@@ -183,7 +183,7 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
         } else if (Options->gpuBackend == GPUBackend::SYCL) {
 #ifdef PBRT_BUILD_SYCL_BACKEND
             aggregate = new SyclAggregate(scene, textures, shapeIndexToAreaLights, media,
-                                          namedMaterials, materials);
+                                          namedMaterials, materials, alloc);
 #else
             LOG_FATAL("SYCL backend requested but this build does not include SYCL support.");
 #endif
@@ -406,6 +406,7 @@ Float WavefrontPathIntegrator::Render() {
             LOG_VERBOSE("Starting to submit work for sample %d", sampleIndex);
             for (int y0 = pixelBounds.pMin.y; y0 < pixelBounds.pMax.y;
                  y0 += scanlinesPerPass) {
+                LOG_VERBOSE("SYCL_TRACE y0=%d Reset ray queue", y0);
                 // Generate camera rays for current scanline range
                 RayQueue *cameraRayQueue = CurrentRayQueue(0);
                 Do(
@@ -419,12 +420,15 @@ Float WavefrontPathIntegrator::Render() {
                 if (gui)
                     cameraMotion =
                         renderFromCamera * gui->GetCameraTransform() * cameraFromRender;
-                GenerateCameraRays(y0, cameraMotion, sampleIndex);
+                LOG_VERBOSE("SYCL_TRACE y0=%d GenerateCameraRays", y0);
+                GenerateCameraRays(y0, &cameraMotion, sampleIndex);
                 // Stats update is host-only (std::atomic not usable in SYCL device code).
                 stats->cameraRays += cameraRayQueue->Size();
+                LOG_VERBOSE("SYCL_TRACE y0=%d cameraRays=%d", y0, (int)cameraRayQueue->Size());
 
                 // Trace rays and estimate radiance up to maximum ray depth
                 for (int wavefrontDepth = 0; true; ++wavefrontDepth) {
+                    LOG_VERBOSE("SYCL_TRACE depth=%d Reset queues", wavefrontDepth);
                     // Reset queues before tracing rays
                     RayQueue *nextQueue = NextRayQueue(wavefrontDepth);
                     Do(
@@ -450,13 +454,16 @@ Float WavefrontPathIntegrator::Render() {
                        });
 
                     // Follow active ray paths and accumulate radiance estimates
+                    LOG_VERBOSE("SYCL_TRACE depth=%d GenerateRaySamples rays=%d", wavefrontDepth, (int)CurrentRayQueue(wavefrontDepth)->Size());
                     GenerateRaySamples(wavefrontDepth, sampleIndex);
 
                     // Find closest intersections along active rays
+                    LOG_VERBOSE("SYCL_TRACE depth=%d IntersectClosest rays=%d", wavefrontDepth, (int)CurrentRayQueue(wavefrontDepth)->Size());
                     aggregate->IntersectClosest(
                                                 maxQueueSize, CurrentRayQueue(wavefrontDepth), escapedRayQueue,
                                                 hitAreaLightQueue, basicEvalMaterialQueue, universalEvalMaterialQueue,
                                                 mediumSampleQueue, NextRayQueue(wavefrontDepth));
+                    LOG_VERBOSE("SYCL_TRACE depth=%d IntersectClosest done nextRays=%d escaped=%d", wavefrontDepth, (int)NextRayQueue(wavefrontDepth)->Size(), escapedRayQueuePtr ? (int)escapedRayQueuePtr->Size() : 0);
 
                     if (wavefrontDepth > 0) {
                         // Stats update is host-only (std::atomic not usable in device code).
@@ -464,20 +471,26 @@ Float WavefrontPathIntegrator::Render() {
                             CurrentRayQueue(wavefrontDepth)->Size();
                     }
 
+                    LOG_VERBOSE("SYCL_TRACE depth=%d SampleMediumInteraction", wavefrontDepth);
                     SampleMediumInteraction(wavefrontDepth);
 
+                    LOG_VERBOSE("SYCL_TRACE depth=%d HandleEscapedRays escaped=%d", wavefrontDepth, escapedRayQueuePtr ? (int)escapedRayQueuePtr->Size() : 0);
                     HandleEscapedRays();
 
+                    LOG_VERBOSE("SYCL_TRACE depth=%d HandleEmissiveIntersection hit=%d", wavefrontDepth, (int)hitAreaLightQueuePtr->Size());
                     HandleEmissiveIntersection();
 
                     if (wavefrontDepth == maxDepth)
                         break;
 
-                    EvaluateMaterialsAndBSDFs(wavefrontDepth, cameraMotion);
+                    LOG_VERBOSE("SYCL_TRACE depth=%d EvaluateMaterials", wavefrontDepth);
+                    EvaluateMaterialsAndBSDFs(wavefrontDepth, &cameraMotion);
 
                     // Do immediately so that we have space for shadow rays for subsurface..
+                    LOG_VERBOSE("SYCL_TRACE depth=%d TraceShadowRays shadowQ=%d", wavefrontDepth, (int)shadowRayQueue->Size());
                     TraceShadowRays(wavefrontDepth);
 
+                    LOG_VERBOSE("SYCL_TRACE depth=%d SampleSubsurface", wavefrontDepth);
                     SampleSubsurface(wavefrontDepth);
                 }
 

@@ -287,11 +287,6 @@ PBRT_CPU_GPU pstd::optional<LightLiSample> ProjectionLight::SampleLi(LightSample
     return LightLiSample(Li, wi, 1, Interaction(p, &mediumInterface));
 }
 
-PBRT_CPU_GPU Float ProjectionLight::PDF_Li(LightSampleContext, Vector3f,
-                              bool allowIncompletePDF) const {
-    return 0.f;
-}
-
 std::string ProjectionLight::ToString() const {
     return StringPrintf("[ ProjectionLight %s scale: %f A: %f ]", BaseToString(), scale,
                         A);
@@ -501,11 +496,6 @@ PBRT_CPU_GPU pstd::optional<LightLiSample> GoniometricLight::SampleLi(LightSampl
     SampledSpectrum L =
         I(renderFromLight.ApplyInverse(-wi), lambda) / DistanceSquared(p, ctx.p());
     return LightLiSample(L, wi, 1, Interaction(p, &mediumInterface));
-}
-
-PBRT_CPU_GPU Float GoniometricLight::PDF_Li(LightSampleContext, Vector3f,
-                               bool allowIncompletePDF) const {
-    return 0.f;
 }
 
 SampledSpectrum GoniometricLight::Phi(SampledWavelengths lambda) const {
@@ -916,13 +906,6 @@ PBRT_CPU_GPU pstd::optional<LightLiSample> UniformInfiniteLight::SampleLi(
                          Interaction(ctx.p() + wi * (2 * sceneRadius), &mediumInterface));
 }
 
-PBRT_CPU_GPU Float UniformInfiniteLight::PDF_Li(LightSampleContext ctx, Vector3f w,
-                                   bool allowIncompletePDF) const {
-    if (allowIncompletePDF)
-        return 0;
-    return UniformSpherePDF();
-}
-
 SampledSpectrum UniformInfiniteLight::Phi(SampledWavelengths lambda) const {
     return 4 * Pi * Pi * Sqr(sceneRadius) * scale * Lemit->Sample(lambda);
 }
@@ -1257,10 +1240,6 @@ SpotLight::SpotLight(const Transform &renderFromLight,
       cosFalloffEnd(std::cos(Radians(totalWidth))),
       cosFalloffStart(std::cos(Radians(falloffStart))) {
     CHECK_LE(falloffStart, totalWidth);
-}
-
-PBRT_CPU_GPU Float SpotLight::PDF_Li(LightSampleContext, Vector3f, bool allowIncompletePDF) const {
-    return 0.f;
 }
 
 PBRT_CPU_GPU SampledSpectrum SpotLight::I(Vector3f w, SampledWavelengths lambda) const {

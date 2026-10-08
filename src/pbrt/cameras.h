@@ -200,7 +200,7 @@ class CameraBase {
     CameraBase() = default;
     CameraBase(CameraBaseParameters p);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     static pstd::optional<CameraRayDifferential> GenerateRayDifferential(
         Camera camera, CameraSample sample, SampledWavelengths &lambda);
 
@@ -302,11 +302,11 @@ class OrthographicCamera : public ProjectiveCamera {
         minPosDifferentialY = dyCamera;
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
     GenerateRay(CameraSample sample, SampledWavelengths &lambda) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<CameraRayDifferential> GenerateRayDifferential(
         CameraSample sample, SampledWavelengths &lambda) const;
 
@@ -381,10 +381,11 @@ class PerspectiveCamera : public ProjectiveCamera {
                                      Medium medium, const FileLoc *loc,
                                      Allocator alloc = {});
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
     GenerateRay(CameraSample sample, SampledWavelengths &lambda) const;
 
+    PBRT_CPU_GPU
     PBRT_CPU_GPU
     pstd::optional<CameraRay> GenerateRayInline(CameraSample sample,
                                                 SampledWavelengths &lambda) const {
@@ -407,16 +408,16 @@ class PerspectiveCamera : public ProjectiveCamera {
         return CameraRay{Ray(o, d, time, ray.medium)};
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<CameraRayDifferential> GenerateRayDifferential(
         CameraSample sample, SampledWavelengths &lambda) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum We(const Ray &ray, SampledWavelengths &lambda,
                        Point2f *pRaster2 = nullptr) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void PDF_We(const Ray &ray, Float *pdfPos, Float *pdfDir) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<CameraWiSample> SampleWi(const Interaction &ref, Point2f u,
                                             SampledWavelengths &lambda) const;
 
@@ -447,7 +448,7 @@ class SphericalCamera : public CameraBase {
                                    Medium medium, const FileLoc *loc,
                                    Allocator alloc = {});
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
     GenerateRay(CameraSample sample, SampledWavelengths &lambda) const;
 
@@ -502,7 +503,7 @@ class RealisticCamera : public CameraBase {
                                    Medium medium, const FileLoc *loc,
                                    Allocator alloc = {});
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     PBRT_SYCL_EXTERNAL pstd::optional<CameraRay>
     GenerateRay(CameraSample sample, SampledWavelengths &lambda) const;
 
@@ -558,7 +559,7 @@ class RealisticCamera : public CameraBase {
     PBRT_CPU_GPU
     Float RearElementRadius() const { return elementInterfaces.back().apertureRadius; }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float TraceLensesFromFilm(const Ray &rCamera, Ray *rOut) const;
 
     PBRT_CPU_GPU
@@ -586,7 +587,7 @@ class RealisticCamera : public CameraBase {
         return true;
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float TraceLensesFromScene(const Ray &rCamera, Ray *rOut) const;
 
     void DrawLensSystem() const;
@@ -599,7 +600,7 @@ class RealisticCamera : public CameraBase {
     Bounds2f BoundExitPupil(Float filmX0, Float filmX1) const;
     void RenderExitPupil(Float sx, Float sy, const char *filename) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<ExitPupilSample> SampleExitPupil(Point2f pFilm, Point2f uLens) const;
 
     void TestExitPupilBounds() const;

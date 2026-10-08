@@ -244,7 +244,7 @@ struct alignas(32) LightBVHNode {
         return LightBVHNode{cb, {child1Index, 0}};
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<SampledLight> Sample(const LightSampleContext &ctx, Float u) const;
 
     std::string ToString() const;

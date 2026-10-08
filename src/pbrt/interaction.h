@@ -228,15 +228,15 @@ class SurfaceInteraction : public Interaction {
             medium = rayMedium;
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void ComputeDifferentials(const RayDifferential &r, Camera camera,
                               int samplesPerPixel);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void SkipIntersection(RayDifferential *ray, Float t) const;
 
     using Interaction::SpawnRay;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RayDifferential SpawnRay(const RayDifferential &rayi, const BSDF &bsdf, Vector3f wi,
                              int /*BxDFFlags*/ flags, Float eta) const;
 
@@ -245,7 +245,7 @@ class SurfaceInteraction : public Interaction {
     BSSRDF GetBSSRDF(const RayDifferential &ray, SampledWavelengths &lambda,
                      Camera camera, ScratchBuffer &scratchBuffer);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum Le(Vector3f w, const SampledWavelengths &lambda) const;
 
     // SurfaceInteraction Public Members

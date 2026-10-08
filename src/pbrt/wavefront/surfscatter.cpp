@@ -37,8 +37,9 @@ struct EvaluateMaterialCallback {
 
 // WavefrontPathIntegrator Surface Scattering Methods
 void WavefrontPathIntegrator::EvaluateMaterialsAndBSDFs(int wavefrontDepth,
-                                                        Transform movingFromCamera) {
-    ForEachType(EvaluateMaterialCallback{wavefrontDepth, this, movingFromCamera},
+                                                        const Transform *movingFromCamera) {
+    Transform mfc = movingFromCamera ? *movingFromCamera : Transform();
+    ForEachType(EvaluateMaterialCallback{wavefrontDepth, this, mfc},
                 Material::Types());
 }
 

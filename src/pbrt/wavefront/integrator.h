@@ -61,9 +61,9 @@ class WavefrontPathIntegrator {
     // WavefrontPathIntegrator Public Methods
     Float Render();
 
-    void GenerateCameraRays(int y0, Transform movingFromcamera, int sampleIndex);
+    void GenerateCameraRays(int y0, const Transform *movingFromCamera, int sampleIndex);
     template <typename Sampler>
-    void GenerateCameraRays(int y0, Transform movingFromCamera, int sampleIndex);
+    void GenerateCameraRays(int y0, const Transform *movingFromCamera, int sampleIndex);
 
     void GenerateRaySamples(int wavefrontDepth, int sampleIndex);
     template <typename Sampler>
@@ -78,7 +78,7 @@ class WavefrontPathIntegrator {
     void HandleEscapedRays();
     void HandleEmissiveIntersection();
 
-    void EvaluateMaterialsAndBSDFs(int wavefrontDepth, Transform movingFromCamera);
+    void EvaluateMaterialsAndBSDFs(int wavefrontDepth, const Transform *movingFromCamera);
     template <typename ConcreteMaterial>
     void EvaluateMaterialAndBSDF(int wavefrontDepth, Transform movingFromCamera);
     template <typename ConcreteMaterial, typename TextureEvaluator>

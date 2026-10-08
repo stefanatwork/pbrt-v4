@@ -642,13 +642,13 @@ class MLTSampler {
           largeStepProbability(largeStepProbability),
           streamCount(streamCount) {}
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void StartIteration();
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void Reject();
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void StartStream(int index);
 
     PBRT_CPU_GPU
@@ -663,18 +663,18 @@ class MLTSampler {
         rng.Advance(sampleIndex * 65536 + dim * 8192);
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float Get1D();
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Point2f Get2D();
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Point2f GetPixel2D();
 
     Sampler Clone(Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void Accept();
 
     std::string DumpState() const;
@@ -717,7 +717,7 @@ class MLTSampler {
     };
 
     // MLTSampler Private Methods
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void EnsureReady(int index);
 
     // MLTSampler Private Members

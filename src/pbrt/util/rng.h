@@ -37,7 +37,7 @@ class RNG {
     PBRT_CPU_GPU
     RNG(uint64_t seqIndex) { SetSequence(seqIndex); }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void SetSequence(uint64_t sequenceIndex, uint64_t offset);
     PBRT_CPU_GPU
     void SetSequence(uint64_t sequenceIndex) {
@@ -45,7 +45,7 @@ class RNG {
     }
 
     template <typename T>
-    PBRT_CPU_GPU T Uniform();
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION T Uniform();
 
     template <typename T>
     PBRT_CPU_GPU typename std::enable_if_t<std::is_integral_v<T>, T> Uniform(T b) {
@@ -57,9 +57,9 @@ class RNG {
         }
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void Advance(int64_t idelta);
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     int64_t operator-(const RNG &other) const;
 
     std::string ToString() const;

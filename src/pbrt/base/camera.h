@@ -46,7 +46,7 @@ class Camera : public TaggedPointer<PerspectiveCamera, OrthographicCamera,
     PBRT_CPU_GPU inline pstd::optional<CameraRay> GenerateRay(
         CameraSample sample, SampledWavelengths &lambda) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<CameraRayDifferential> GenerateRayDifferential(
         CameraSample sample, SampledWavelengths &lambda) const;
 
@@ -58,18 +58,18 @@ class Camera : public TaggedPointer<PerspectiveCamera, OrthographicCamera,
 
     PBRT_CPU_GPU inline const CameraTransform &GetCameraTransform() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void Approximate_dp_dxy(Point3f p, Normal3f n, Float time, int samplesPerPixel,
                             Vector3f *dpdx, Vector3f *dpdy) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum We(const Ray &ray, SampledWavelengths &lambda,
                        Point2f *pRasterOut = nullptr) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void PDF_We(const Ray &ray, Float *pdfPos, Float *pdfDir) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<CameraWiSample> SampleWi(const Interaction &ref, Point2f u,
                                             SampledWavelengths &lambda) const;
 };

@@ -66,7 +66,7 @@ class RayMajorantIterator
   public:
     using TaggedPointer::TaggedPointer;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     pstd::optional<RayMajorantSegment> Next();
 
     std::string ToString() const;
@@ -88,10 +88,10 @@ class Medium
 
     std::string ToString() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     bool IsEmissive() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     MediumProperties SamplePoint(Point3f p, const SampledWavelengths &lambda) const;
 
     // Medium Public Methods

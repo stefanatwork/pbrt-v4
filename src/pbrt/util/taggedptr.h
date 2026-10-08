@@ -743,21 +743,17 @@ class TaggedPointer {
     template <typename T>
     PBRT_CPU_GPU TaggedPointer(T *ptr) {
         uint64_t iptr = reinterpret_cast<uint64_t>(ptr);
-        DCHECK_EQ(iptr & ptrMask, iptr);
+        DCHECK_EQ(StripTag(iptr), iptr);
         constexpr unsigned int type = TypeIndex<T>();
-        bits = iptr | ((uint64_t)type << tagShift);
+        bits = (iptr & ptrMask) | ((uint64_t)type << tagShift);
     }
 
     PBRT_CPU_GPU
     TaggedPointer(std::nullptr_t np) {}
 
-    PBRT_CPU_GPU
-    TaggedPointer(const TaggedPointer &t) { bits = t.bits; }
-    PBRT_CPU_GPU
-    TaggedPointer &operator=(const TaggedPointer &t) {
-        bits = t.bits;
-        return *this;
-    }
+    // Defaulted so that TaggedPointer-based handles are trivially (device) copyable.
+    TaggedPointer(const TaggedPointer &t) = default;
+    TaggedPointer &operator=(const TaggedPointer &t) = default;
 
     template <typename T>
     PBRT_CPU_GPU static constexpr unsigned int TypeIndex() {
@@ -782,7 +778,7 @@ class TaggedPointer {
     static constexpr unsigned int NumTags() { return MaxTag() + 1; }
 
     PBRT_CPU_GPU
-    explicit operator bool() const { return (bits & ptrMask) != 0; }
+    explicit operator bool() const { return ptr() != nullptr; }
 
     PBRT_CPU_GPU
     bool operator<(const TaggedPointer &tp) const { return bits < tp.bits; }
@@ -825,10 +821,10 @@ class TaggedPointer {
     bool operator!=(const TaggedPointer &tp) const { return bits != tp.bits; }
 
     PBRT_CPU_GPU
-    void *ptr() { return reinterpret_cast<void *>(bits & ptrMask); }
+    void *ptr() { return reinterpret_cast<void *>(StripTag(bits)); }
 
     PBRT_CPU_GPU
-    const void *ptr() const { return reinterpret_cast<const void *>(bits & ptrMask); }
+    const void *ptr() const { return reinterpret_cast<const void *>(StripTag(bits)); }
 
     template <typename F>
     PBRT_CPU_GPU decltype(auto) Dispatch(F &&func) {
@@ -863,9 +859,30 @@ class TaggedPointer {
                   "Expected pointer size to be <= 64 bits");
     // TaggedPointer Private Members
     static constexpr int tagShift = 57;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    // Intel GPU generic pointers encode the address space in bits 61-63
+    // (e.g. private memory pointers look like 0x3fff...), so only bits 57-60
+    // are available for the tag; they are restored by sign-extending bit 56.
+    static constexpr int tagBits = 4;
+#else
     static constexpr int tagBits = 64 - tagShift;
+#endif
+    static_assert(sizeof...(Ts) < (1u << tagBits), "Too many types for TaggedPointer tag");
     static constexpr uint64_t tagMask = ((1ull << tagBits) - 1) << tagShift;
     static constexpr uint64_t ptrMask = ~tagMask;
+
+    PBRT_CPU_GPU
+    static uint64_t StripTag(uint64_t b) {
+#ifdef PBRT_BUILD_SYCL_BACKEND
+        b &= ptrMask;
+        if (b & (1ull << (tagShift - 1)))
+            b |= tagMask;
+        return b;
+#else
+        return b & ptrMask;
+#endif
+    }
+
     uint64_t bits = 0;
 };
 

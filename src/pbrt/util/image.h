@@ -41,7 +41,7 @@ PBRT_CPU_GPU inline bool Is32Bit(PixelFormat format) {
 
 std::string ToString(PixelFormat format);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 int TexelBytes(PixelFormat format);
 
 // ResampleWeight Definition
@@ -302,7 +302,7 @@ class Image {
                 dx * dy * v[3]);
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void SetChannel(Point2i p, int c, Float value);
 
     ImageChannelValues GetChannels(Point2i p,

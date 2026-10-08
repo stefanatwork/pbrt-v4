@@ -76,6 +76,11 @@ extern __constant__ LogLevel LOGGING_LogLevelGPU;
 #else
 
 // Logging Macros
+#if defined(__SYCL_DEVICE_ONLY__)
+// Host logging is unavailable in SYCL device code.
+#define LOG_VERBOSE(...) (false)
+#define LOG_ERROR(...) (false)
+#else
 #define LOG_VERBOSE(...)                             \
     (pbrt::LogLevel::Verbose >= logging::logLevel && \
      (pbrt::Log(LogLevel::Verbose, __FILE__, __LINE__, __VA_ARGS__), true))
@@ -83,9 +88,15 @@ extern __constant__ LogLevel LOGGING_LogLevelGPU;
 #define LOG_ERROR(...)                                   \
     (pbrt::LogLevel::Error >= pbrt::logging::logLevel && \
      (pbrt::Log(LogLevel::Error, __FILE__, __LINE__, __VA_ARGS__), true))
+#endif
 
+#if defined(__SYCL_DEVICE_ONLY__)
+// Host logging is unavailable in SYCL device code.
+#define LOG_FATAL(...) __builtin_trap()
+#else
 #define LOG_FATAL(...) \
     pbrt::LogFatal(pbrt::LogLevel::Fatal, __FILE__, __LINE__, __VA_ARGS__)
+#endif
 
 #endif
 
@@ -109,7 +120,7 @@ inline void Log(LogLevel level, const char *file, int line, const char *fmt,
 template <typename... Args>
 inline void LogFatal(LogLevel level, const char *file, int line, const char *fmt,
                      Args &&...args) {
-#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
+#if defined(PBRT_IS_GPU_CODE) || defined(__SYCL_DEVICE_ONLY__)
     (void)level;
     (void)file;
     (void)line;

@@ -256,7 +256,7 @@ class TextureMapping3D : public TaggedPointer<PointTransformMapping> {
                                    const Transform &renderFromTexture, const FileLoc *loc,
                                    Allocator alloc);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     TexCoord3D Map(TextureEvalContext ctx) const;
 };
 
@@ -356,7 +356,7 @@ class SpectrumBilerpTexture {
     Spectrum v00, v01, v10, v11;
 };
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Float Checkerboard(TextureEvalContext ctx, TextureMapping2D map2D,
                    TextureMapping3D map3D);
 
@@ -366,14 +366,15 @@ class FloatCheckerboardTexture {
                              FloatTexture tex1, FloatTexture tex2)
         : map2D(map2D), map3D(map3D), tex{tex1, tex2} {}
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     Float Evaluate(TextureEvalContext ctx) const {
         Float w = Checkerboard(ctx, map2D, map3D);
         Float t0 = 0, t1 = 0;
         if (w != 1)
-            t0 = tex[0].Evaluate(ctx);
+            t0 = tex[0].template EvaluateNested<Depth + 1>(ctx);
         if (w != 0)
-            t1 = tex[1].Evaluate(ctx);
+            t1 = tex[1].template EvaluateNested<Depth + 1>(ctx);
         return (1 - w) * t0 + w * t1;
     }
 
@@ -403,14 +404,15 @@ class SpectrumCheckerboardTexture {
 
     std::string ToString() const;
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const {
         Float w = Checkerboard(ctx, map2D, map3D);
         SampledSpectrum t0, t1;
         if (w != 1)
-            t0 = tex[0].Evaluate(ctx, lambda);
+            t0 = tex[0].template EvaluateNested<Depth + 1>(ctx, lambda);
         if (w != 0)
-            t1 = tex[1].Evaluate(ctx, lambda);
+            t1 = tex[1].template EvaluateNested<Depth + 1>(ctx, lambda);
         return (1 - w) * t0 + w * t1;
     }
 
@@ -421,7 +423,7 @@ class SpectrumCheckerboardTexture {
     SpectrumTexture tex[2];
 };
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 bool InsidePolkaDot(Point2f st);
 
 class FloatDotsTexture {
@@ -430,10 +432,11 @@ class FloatDotsTexture {
                      FloatTexture insideDot)
         : mapping(mapping), outsideDot(outsideDot), insideDot(insideDot) {}
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     Float Evaluate(TextureEvalContext ctx) const {
         TexCoord2D c = mapping.Map(ctx);
-        return InsidePolkaDot(c.st) ? insideDot.Evaluate(ctx) : outsideDot.Evaluate(ctx);
+        return InsidePolkaDot(c.st) ? insideDot.template EvaluateNested<Depth + 1>(ctx) : outsideDot.template EvaluateNested<Depth + 1>(ctx);
     }
 
     static FloatDotsTexture *Create(const Transform &renderFromTexture,
@@ -456,11 +459,12 @@ class SpectrumDotsTexture {
                         SpectrumTexture insideDot)
         : mapping(mapping), outsideDot(outsideDot), insideDot(insideDot) {}
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const {
         TexCoord2D c = mapping.Map(ctx);
-        return InsidePolkaDot(c.st) ? insideDot.Evaluate(ctx, lambda)
-                                    : outsideDot.Evaluate(ctx, lambda);
+        return InsidePolkaDot(c.st) ? insideDot.template EvaluateNested<Depth + 1>(ctx, lambda)
+                                    : outsideDot.template EvaluateNested<Depth + 1>(ctx, lambda);
     }
 
     static SpectrumDotsTexture *Create(const Transform &renderFromTexture,
@@ -609,7 +613,7 @@ class SpectrumImageTexture : public ImageTextureBase {
                            encoding, alloc),
           spectrumType(spectrumType) {}
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const;
 
     static SpectrumImageTexture *Create(const Transform &renderFromTexture,
@@ -793,7 +797,7 @@ class MarbleTexture {
           scale(scale),
           variation(variation) {}
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const;
 
     static MarbleTexture *Create(const Transform &renderFromTexture,
@@ -816,14 +820,15 @@ class FloatMixTexture {
     FloatMixTexture(FloatTexture tex1, FloatTexture tex2, FloatTexture amount)
         : tex1(tex1), tex2(tex2), amount(amount) {}
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     Float Evaluate(TextureEvalContext ctx) const {
-        Float amt = amount.Evaluate(ctx);
+        Float amt = amount.template EvaluateNested<Depth + 1>(ctx);
         Float t1 = 0, t2 = 0;
         if (amt != 1)
-            t1 = tex1.Evaluate(ctx);
+            t1 = tex1.template EvaluateNested<Depth + 1>(ctx);
         if (amt != 0)
-            t2 = tex2.Evaluate(ctx);
+            t2 = tex2.template EvaluateNested<Depth + 1>(ctx);
         return (1 - amt) * t1 + amt * t2;
     }
 
@@ -845,14 +850,15 @@ class FloatDirectionMixTexture {
     FloatDirectionMixTexture(FloatTexture tex1, FloatTexture tex2, Vector3f dir)
         : tex1(tex1), tex2(tex2), dir(dir) {}
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     Float Evaluate(TextureEvalContext ctx) const {
         Float amt = AbsDot(ctx.n, dir);
         Float t1 = 0, t2 = 0;
         if (amt != 0)
-            t1 = tex1.Evaluate(ctx);
+            t1 = tex1.template EvaluateNested<Depth + 1>(ctx);
         if (amt != 1)
-            t2 = tex2.Evaluate(ctx);
+            t2 = tex2.template EvaluateNested<Depth + 1>(ctx);
         return amt * t1 + (1 - amt) * t2;
     }
 
@@ -874,14 +880,15 @@ class SpectrumMixTexture {
     SpectrumMixTexture(SpectrumTexture tex1, SpectrumTexture tex2, FloatTexture amount)
         : tex1(tex1), tex2(tex2), amount(amount) {}
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const {
-        Float amt = amount.Evaluate(ctx);
+        Float amt = amount.template EvaluateNested<Depth + 1>(ctx);
         SampledSpectrum t1, t2;
         if (amt != 1)
-            t1 = tex1.Evaluate(ctx, lambda);
+            t1 = tex1.template EvaluateNested<Depth + 1>(ctx, lambda);
         if (amt != 0)
-            t2 = tex2.Evaluate(ctx, lambda);
+            t2 = tex2.template EvaluateNested<Depth + 1>(ctx, lambda);
         return (1 - amt) * t1 + amt * t2;
     }
 
@@ -904,14 +911,15 @@ class SpectrumDirectionMixTexture {
     SpectrumDirectionMixTexture(SpectrumTexture tex1, SpectrumTexture tex2, Vector3f dir)
         : tex1(tex1), tex2(tex2), dir(dir) {}
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const {
         Float amt = AbsDot(ctx.n, dir);
         SampledSpectrum t1, t2;
         if (amt != 0)
-            t1 = tex1.Evaluate(ctx, lambda);
+            t1 = tex1.template EvaluateNested<Depth + 1>(ctx, lambda);
         if (amt != 1)
-            t2 = tex2.Evaluate(ctx, lambda);
+            t2 = tex2.template EvaluateNested<Depth + 1>(ctx, lambda);
         return amt * t1 + (1 - amt) * t2;
     }
 
@@ -951,7 +959,7 @@ class FloatPtexTexture : public PtexTextureBase {
     FloatPtexTexture(const std::string &filename, ColorEncoding encoding, Float scale)
         : PtexTextureBase(filename, encoding, scale) {}
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float Evaluate(TextureEvalContext ctx) const;
     static FloatPtexTexture *Create(const Transform &renderFromTexture,
                                     const TextureParameterDictionary &parameters,
@@ -965,7 +973,7 @@ class SpectrumPtexTexture : public PtexTextureBase {
                         SpectrumType spectrumType)
         : PtexTextureBase(filename, encoding, scale), spectrumType(spectrumType) {}
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const;
 
     static SpectrumPtexTexture *Create(const Transform &renderFromTexture,
@@ -1012,6 +1020,8 @@ class GPUSpectrumPtexTexture {
         const RGBColorSpace *sRGB =
 #ifdef PBRT_IS_GPU_CODE
             RGBColorSpace_sRGB;
+#elif defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+            GetSYCLsRGB();
 #else
             RGBColorSpace::sRGB;
 #endif
@@ -1045,12 +1055,13 @@ class FloatScaledTexture {
                                const TextureParameterDictionary &parameters,
                                const FileLoc *loc, Allocator alloc);
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     Float Evaluate(TextureEvalContext ctx) const {
-        Float sc = scale.Evaluate(ctx);
+        Float sc = scale.template EvaluateNested<Depth + 1>(ctx);
         if (sc == 0)
             return 0;
-        return tex.Evaluate(ctx) * sc;
+        return tex.template EvaluateNested<Depth + 1>(ctx) * sc;
     }
 
     std::string ToString() const;
@@ -1065,12 +1076,13 @@ class SpectrumScaledTexture {
     SpectrumScaledTexture(SpectrumTexture tex, FloatTexture scale)
         : tex(tex), scale(scale) {}
 
+    template <int Depth = 0>
     PBRT_CPU_GPU
     SampledSpectrum Evaluate(TextureEvalContext ctx, SampledWavelengths lambda) const {
-        Float sc = scale.Evaluate(ctx);
+        Float sc = scale.template EvaluateNested<Depth + 1>(ctx);
         if (sc == 0)
             return SampledSpectrum(0.f);
-        return tex.Evaluate(ctx, lambda) * sc;
+        return tex.template EvaluateNested<Depth + 1>(ctx, lambda) * sc;
     }
 
     static SpectrumTexture Create(const Transform &renderFromTexture,
@@ -1146,6 +1158,62 @@ inline SampledSpectrum SpectrumTexture::Evaluate(TextureEvalContext ctx,
     return Dispatch(eval);
 }
 
+template <typename T>
+struct IsCompositeTexture : std::false_type {};
+#define PBRT_COMPOSITE_TEXTURE(T) \
+    template <>                   \
+    struct IsCompositeTexture<T> : std::true_type {};
+PBRT_COMPOSITE_TEXTURE(FloatDotsTexture)
+PBRT_COMPOSITE_TEXTURE(SpectrumDotsTexture)
+PBRT_COMPOSITE_TEXTURE(FloatMixTexture)
+PBRT_COMPOSITE_TEXTURE(FloatDirectionMixTexture)
+PBRT_COMPOSITE_TEXTURE(SpectrumMixTexture)
+PBRT_COMPOSITE_TEXTURE(SpectrumDirectionMixTexture)
+PBRT_COMPOSITE_TEXTURE(FloatScaledTexture)
+PBRT_COMPOSITE_TEXTURE(SpectrumScaledTexture)
+PBRT_COMPOSITE_TEXTURE(FloatCheckerboardTexture)
+PBRT_COMPOSITE_TEXTURE(SpectrumCheckerboardTexture)
+#undef PBRT_COMPOSITE_TEXTURE
+
+// SYCL device code cannot recurse, so nested texture evaluation is unrolled
+// via templates up to a fixed depth; deeper composites evaluate to zero.
+template <int Depth>
+inline Float FloatTexture::EvaluateNested(TextureEvalContext ctx) const {
+#ifdef __SYCL_DEVICE_ONLY__
+    auto eval = [&](auto ptr) -> Float {
+        using T = std::remove_cv_t<std::remove_pointer_t<decltype(ptr)>>;
+        if constexpr (!IsCompositeTexture<T>::value)
+            return ptr->Evaluate(ctx);
+        else if constexpr (Depth < MaxSYCLTextureDepth)
+            return ptr->template Evaluate<Depth>(ctx);
+        else
+            return 0;
+    };
+    return Dispatch(eval);
+#else
+    return Evaluate(ctx);
+#endif
+}
+
+template <int Depth>
+inline SampledSpectrum SpectrumTexture::EvaluateNested(TextureEvalContext ctx,
+                                                       SampledWavelengths lambda) const {
+#ifdef __SYCL_DEVICE_ONLY__
+    auto eval = [&](auto ptr) -> SampledSpectrum {
+        using T = std::remove_cv_t<std::remove_pointer_t<decltype(ptr)>>;
+        if constexpr (!IsCompositeTexture<T>::value)
+            return ptr->Evaluate(ctx, lambda);
+        else if constexpr (Depth < MaxSYCLTextureDepth)
+            return ptr->template Evaluate<Depth>(ctx, lambda);
+        else
+            return SampledSpectrum(0.f);
+    };
+    return Dispatch(eval);
+#else
+    return Evaluate(ctx, lambda);
+#endif
+}
+
 // UniversalTextureEvaluator Definition
 class UniversalTextureEvaluator {
   public:
@@ -1156,10 +1224,10 @@ class UniversalTextureEvaluator {
         return true;
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float operator()(FloatTexture tex, TextureEvalContext ctx);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum operator()(SpectrumTexture tex, TextureEvalContext ctx,
                                SampledWavelengths lambda);
 };

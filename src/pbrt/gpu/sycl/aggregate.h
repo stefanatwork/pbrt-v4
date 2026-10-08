@@ -24,7 +24,7 @@ class SyclAggregate : public WavefrontAggregate {
                   const std::map<int, pstd::vector<Light> *> &shapeIndexToAreaLights,
                   const std::map<std::string, Medium> &media,
                   const std::map<std::string, pbrt::Material> &namedMaterials,
-                  const std::vector<pbrt::Material> &materials);
+                  const std::vector<pbrt::Material> &materials, Allocator alloc);
     ~SyclAggregate();
 
     Bounds3f Bounds() const { return bounds; }

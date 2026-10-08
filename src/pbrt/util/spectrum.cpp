@@ -21,6 +21,13 @@
 #include <pbrt/util/sampling.h>
 #include <pbrt/util/stats.h>
 
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(PBRT_SYCL_KERNELS_ENABLED) && \
+    __has_include(<sycl/sycl.hpp>)
+#define PBRT_SYCL_SPECTRA_TABLES
+#include <pbrt/gpu/sycl/device.h>
+#include <sycl/sycl.hpp>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -2582,6 +2589,22 @@ namespace Spectra {
 PBRT_GPU DenselySampledSpectrum *xGPU, *yGPU, *zGPU;
 #endif
 DenselySampledSpectrum *x, *y, *z;
+#if defined(PBRT_SYCL_SPECTRA_TABLES)
+namespace {
+sycl::ext::oneapi::experimental::device_global<const DenselySampledSpectrum *> xSYCL,
+    ySYCL, zSYCL;
+}  // namespace
+
+PBRT_SYCL_DEVICE_FUNCTION const DenselySampledSpectrum *GetSYCLX() {
+    return xSYCL.get();
+}
+PBRT_SYCL_DEVICE_FUNCTION const DenselySampledSpectrum *GetSYCLY() {
+    return ySYCL.get();
+}
+PBRT_SYCL_DEVICE_FUNCTION const DenselySampledSpectrum *GetSYCLZ() {
+    return zSYCL.get();
+}
+#endif
 
 namespace {
 
@@ -2604,6 +2627,15 @@ void Init(Allocator alloc) {
         CUDA_CHECK(cudaMemcpyToSymbol(xGPU, &x, sizeof(x)));
         CUDA_CHECK(cudaMemcpyToSymbol(yGPU, &y, sizeof(y)));
         CUDA_CHECK(cudaMemcpyToSymbol(zGPU, &z, sizeof(z)));
+    }
+#endif
+#if defined(PBRT_SYCL_SPECTRA_TABLES)
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+        auto &queue = GetSYCLQueue();
+        const DenselySampledSpectrum *cx = x, *cy = y, *cz = z;
+        queue.memcpy(xSYCL, &cx).wait();
+        queue.memcpy(ySYCL, &cy).wait();
+        queue.memcpy(zSYCL, &cz).wait();
     }
 #endif
 

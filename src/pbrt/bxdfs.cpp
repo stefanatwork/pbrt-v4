@@ -560,6 +560,8 @@ PBRT_CPU_GPU RGBUnboundedSpectrum HairBxDF::SigmaAFromConcentration(Float ce, Fl
     RGB sigma_a = ce * eumelaninSigma_a + cp * pheomelaninSigma_a;
 #ifdef PBRT_IS_GPU_CODE
     return RGBUnboundedSpectrum(*RGBColorSpace_sRGB, sigma_a);
+#elif defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+    return RGBUnboundedSpectrum(*GetSYCLsRGB(), sigma_a);
 #else
     return RGBUnboundedSpectrum(*RGBColorSpace::sRGB, sigma_a);
 #endif

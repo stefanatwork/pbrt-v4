@@ -64,16 +64,16 @@ class DigitPermutation {
 };
 
 // Low Discrepancy Declarations
-inline PBRT_CPU_GPU uint64_t SobolIntervalToIndex(uint32_t log2Scale,
+inline PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION uint64_t SobolIntervalToIndex(uint32_t log2Scale,
                                                   uint64_t sampleIndex, Point2i p);
 
 PBRT_CPU_GPU inline Float BlueNoiseSample(Point2i p, int instance);
 
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Float RadicalInverse(int baseIndex, uint64_t a);
 pstd::vector<DigitPermutation> *ComputeRadicalInversePermutations(uint32_t seed,
                                                                   Allocator alloc = {});
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Float ScrambledRadicalInverse(int baseIndex, uint64_t a, const DigitPermutation &perm);
 
 // NoRandomizer Definition

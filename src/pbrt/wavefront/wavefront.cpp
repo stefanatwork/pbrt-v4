@@ -10,6 +10,7 @@
 #endif
 #ifdef PBRT_BUILD_SYCL_BACKEND
 #include <pbrt/gpu/sycl/memory.h>
+#include <pbrt/gpu/sycl/device.h>
 #endif
 #endif  // PBRT_BUILD_GPU_RENDERER
 #include <pbrt/wavefront/integrator.h>
@@ -28,8 +29,17 @@ void RenderWavefront(BasicScene &scene) {
 #else
             memoryResource = &SYCLTrackedMemoryResource::singleton;
 #endif
-            Allocator alloc(memoryResource);
-            integrator = alloc.new_object<WavefrontPathIntegrator>(memoryResource, scene);
+            // Initialize SYCL before any USM allocations so that the SYCL device
+            // and queue are ready for both Embree SYCL device creation and USM allocs.
+            if (!SYCLIsInitialized())
+                SYCLInit();
+            // Allocate the WavefrontPathIntegrator in SYCL malloc_host USM memory
+            // so that both the CPU and GPU can access it (and its SOA member structs).
+            // Using regular 'new' would place it in CPU-only heap, which GPU kernels
+            // cannot dereference when reading psState or other member pointers.
+            // malloc_host pins memory on the CPU; GPU accesses it over PCIe.
+            Allocator syclAlloc(&SYCLTrackedMemoryResource::singleton);
+            integrator = syclAlloc.new_object<WavefrontPathIntegrator>(memoryResource, scene);
         } else {
 #ifdef PBRT_BUILD_GPU_RENDERER
             CHECK_EQ(Options->gpuBackend, GPUBackend::OptiX);

@@ -32,10 +32,10 @@ class Film : public TaggedPointer<RGBFilm, GBufferFilm, SpectralFilm> {
 
     PBRT_CPU_GPU inline Bounds2f SampleBounds() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     bool UsesVisibleSurface() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     void AddSplat(Point2f p, SampledSpectrum v, const SampledWavelengths &lambda);
 
     PBRT_CPU_GPU inline SampledWavelengths SampleWavelengths(Float u) const;
@@ -51,7 +51,7 @@ class Film : public TaggedPointer<RGBFilm, GBufferFilm, SpectralFilm> {
 
     Image GetImage(ImageMetadata *metadata, Float splatScale = 1);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RGB GetPixelRGB(Point2i p, Float splatScale = 1) const;
 
     PBRT_CPU_GPU inline Filter GetFilter() const;

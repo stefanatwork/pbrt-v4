@@ -331,10 +331,10 @@ class RayQueue : public WorkQueue<RayWorkItem> {
   public:
     using WorkQueue::WorkQueue;
     // RayQueue Public Methods
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     int PushCameraRay(const Ray &ray, const SampledWavelengths &lambda, int pixelIndex);
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     int PushIndirectRay(const Ray &ray, int depth, const LightSampleContext &prevIntrCtx,
                         const SampledSpectrum &beta, const SampledSpectrum &r_u,
                         const SampledSpectrum &r_l, const SampledWavelengths &lambda,
@@ -389,7 +389,7 @@ using ShadowRayQueue = WorkQueue<ShadowRayWorkItem>;
 class EscapedRayQueue : public WorkQueue<EscapedRayWorkItem> {
   public:
     // EscapedRayQueue Public Methods
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     int Push(RayWorkItem r);
 
     using WorkQueue::WorkQueue;

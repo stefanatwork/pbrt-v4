@@ -55,13 +55,13 @@ class Spectrum : public TaggedPointer<ConstantSpectrum, DenselySampledSpectrum,
     using TaggedPointer::TaggedPointer;
     std::string ToString() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float operator()(Float lambda) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float MaxValue() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum Sample(const SampledWavelengths &lambda) const;
 };
 
@@ -195,11 +195,11 @@ class SampledSpectrum {
         return false;
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     XYZ ToXYZ(const SampledWavelengths &lambda) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     RGB ToRGB(const SampledWavelengths &lambda, const RGBColorSpace &cs) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float y(const SampledWavelengths &lambda) const;
 
     SampledSpectrum() = default;
@@ -356,7 +356,7 @@ class ConstantSpectrum {
     PBRT_CPU_GPU
     Float operator()(Float lambda) const { return c; }
     // ConstantSpectrum Public Methods
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum Sample(const SampledWavelengths &) const;
 
     PBRT_CPU_GPU
@@ -466,7 +466,7 @@ class PiecewiseLinearSpectrum {
             v *= s;
     }
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float MaxValue() const;
 
     PBRT_CPU_GPU
@@ -476,7 +476,7 @@ class PiecewiseLinearSpectrum {
             s[i] = (*this)(lambda[i]);
         return s;
     }
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Float operator()(Float lambda) const;
 
     std::string ToString() const;
@@ -715,11 +715,21 @@ namespace Spectra {
 
 void Init(Allocator alloc);
 
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+// Device-side accessors for the CIE matching functions; host globals are not
+// readable from SYCL kernels.
+PBRT_SYCL_DEVICE_FUNCTION const DenselySampledSpectrum *GetSYCLX();
+PBRT_SYCL_DEVICE_FUNCTION const DenselySampledSpectrum *GetSYCLY();
+PBRT_SYCL_DEVICE_FUNCTION const DenselySampledSpectrum *GetSYCLZ();
+#endif
+
 PBRT_CPU_GPU
 inline const DenselySampledSpectrum &X() {
 #ifdef PBRT_IS_GPU_CODE
     extern PBRT_GPU DenselySampledSpectrum *xGPU;
     return *xGPU;
+#elif defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+    return *GetSYCLX();
 #else
     extern DenselySampledSpectrum *x;
     return *x;
@@ -731,6 +741,8 @@ inline const DenselySampledSpectrum &Y() {
 #ifdef PBRT_IS_GPU_CODE
     extern PBRT_GPU DenselySampledSpectrum *yGPU;
     return *yGPU;
+#elif defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+    return *GetSYCLY();
 #else
     extern DenselySampledSpectrum *y;
     return *y;
@@ -742,6 +754,8 @@ inline const DenselySampledSpectrum &Z() {
 #ifdef PBRT_IS_GPU_CODE
     extern PBRT_GPU DenselySampledSpectrum *zGPU;
     return *zGPU;
+#elif defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+    return *GetSYCLZ();
 #else
     extern DenselySampledSpectrum *z;
     return *z;

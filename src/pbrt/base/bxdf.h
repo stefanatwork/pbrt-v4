@@ -186,7 +186,7 @@ class BxDF
         Vector3f wo, Vector3f wi, TransportMode mode,
         BxDFReflTransFlags sampleFlags = BxDFReflTransFlags::All) const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     SampledSpectrum rho(Vector3f wo, pstd::span<const Float> uc,
                         pstd::span<const Point2f> u2) const;
     SampledSpectrum rho(pstd::span<const Point2f> u1, pstd::span<const Float> uc2,

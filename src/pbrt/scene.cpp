@@ -1373,8 +1373,7 @@ Primitive BasicScene::CreateAggregate(
     const std::map<int, pstd::vector<Light> *> &shapeIndexToAreaLights,
     const std::map<std::string, Medium> &media,
     const std::map<std::string, pbrt::Material> &namedMaterials,
-    const std::vector<pbrt::Material> &materials) {
-    Allocator alloc;
+    const std::vector<pbrt::Material> &materials, Allocator alloc) {
     auto findMedium = [&media](const std::string &s, const FileLoc *loc) -> Medium {
         if (s.empty())
             return nullptr;

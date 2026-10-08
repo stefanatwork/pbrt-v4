@@ -477,7 +477,7 @@ class Vector2 : public Tuple2<Vector2, T> {
     PBRT_CPU_GPU
     Vector2(T x, T y) : Tuple2<pbrt::Vector2, T>(x, y) {}
     template <typename U>
-    PBRT_CPU_GPU explicit Vector2(Point2<U> p);
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION explicit Vector2(Point2<U> p);
     template <typename U>
     PBRT_CPU_GPU explicit Vector2(Vector2<U> v)
         : Tuple2<pbrt::Vector2, T>(T(v.x), T(v.y)) {}
@@ -501,9 +501,9 @@ class Vector3 : public Tuple3<Vector3, T> {
         : Tuple3<pbrt::Vector3, T>(T(v.x), T(v.y), T(v.z)) {}
 
     template <typename U>
-    PBRT_CPU_GPU explicit Vector3(Point3<U> p);
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION explicit Vector3(Point3<U> p);
     template <typename U>
-    PBRT_CPU_GPU explicit Vector3(Normal3<U> n);
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION explicit Vector3(Normal3<U> n);
 };
 
 // Vector2* Definitions
@@ -1365,10 +1365,10 @@ class Bounds3 {
     bool operator!=(const Bounds3<T> &b) const {
         return b.pMin != pMin || b.pMax != pMax;
     }
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     bool IntersectP(Point3f o, Vector3f d, Float tMax = Infinity, Float *hitt0 = nullptr,
                     Float *hitt1 = nullptr) const;
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     bool IntersectP(Point3f o, Vector3f d, Float tMax, Vector3f invDir,
                     const int dirIsNeg[3]) const;
 
@@ -1799,7 +1799,7 @@ class DirectionCone {
 
     std::string ToString() const;
 
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Vector3f ClosestVectorInCone(Vector3f wp) const;
 
     // DirectionCone Public Members
@@ -1846,7 +1846,7 @@ inline Vector3f DirectionCone::ClosestVectorInCone(Vector3f wp) const {
 }
 
 // DirectionCone Function Declarations
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 DirectionCone Union(const DirectionCone &a, const DirectionCone &b);
 
 // Frame Definition
@@ -1855,7 +1855,7 @@ class Frame {
     // Frame Public Methods
     PBRT_CPU_GPU
     Frame() : x(1, 0, 0), y(0, 1, 0), z(0, 0, 1) {}
-    PBRT_CPU_GPU
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     Frame(Vector3f x, Vector3f y, Vector3f z);
 
     PBRT_CPU_GPU

@@ -100,9 +100,9 @@ PBRT_CPU_GPU inline SampledSpectrum FrComplex(Float cosTheta_i, SampledSpectrum 
 }
 
 // BSSRDF Utility Declarations
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Float FresnelMoment1(Float invEta);
-PBRT_CPU_GPU
+PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
 Float FresnelMoment2(Float invEta);
 
 // TrowbridgeReitzDistribution Definition

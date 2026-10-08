@@ -951,13 +951,24 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/util/colorspace.cpp
     src/pbrt/util/spectrum.cpp
     src/pbrt/util/sampling.cpp
+    src/pbrt/util/scattering.cpp
     src/pbrt/util/noise.cpp
     src/pbrt/util/math.cpp
     src/pbrt/util/transform.cpp
     src/pbrt/util/primes.cpp
     src/pbrt/util/sobolmatrices.cpp
+    src/pbrt/shapes.cpp
+    src/pbrt/lights.cpp
+    src/pbrt/wavefront/surfscatter.cpp
+    src/pbrt/materials.cpp
+    src/pbrt/textures.cpp
+    src/pbrt/bxdfs.cpp
+    src/pbrt/lightsamplers.cpp
+    src/pbrt/film.cpp
+    src/pbrt/cameras.cpp
+    src/pbrt/filters.cpp
     PROPERTIES
-    COMPILE_OPTIONS "-fsycl;-fsycl-device-code-split=per_kernel")
+    COMPILE_OPTIONS "-fsycl;-fsycl-device-code-split=per_kernel;-Xclang;-mno-constructor-aliases")
   # Second set: TUs that define SYCL kernels or export PBRT_CPU_GPU functions as
   # SYCL_EXTERNAL device symbols. PBRT_SYCL_KERNELS_ENABLED redefines PBRT_CPU_GPU
   # to PBRT_SYCL_EXTERNAL (see pbrt.h) and makes CHECK use assert() on device.
@@ -970,10 +981,22 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/wavefront/subsurface.cpp
     src/pbrt/util/color.cpp
     src/pbrt/util/colorspace.cpp
+    src/pbrt/util/spectrum.cpp
     src/pbrt/util/sampling.cpp
+    src/pbrt/util/scattering.cpp
     src/pbrt/util/noise.cpp
     src/pbrt/util/math.cpp
     src/pbrt/util/transform.cpp
+    src/pbrt/shapes.cpp
+    src/pbrt/lights.cpp
+    src/pbrt/wavefront/surfscatter.cpp
+    src/pbrt/materials.cpp
+    src/pbrt/textures.cpp
+    src/pbrt/bxdfs.cpp
+    src/pbrt/lightsamplers.cpp
+    src/pbrt/film.cpp
+    src/pbrt/cameras.cpp
+    src/pbrt/filters.cpp
     src/pbrt/gpu/sycl/aggregate.cpp
     PROPERTIES
     COMPILE_DEFINITIONS "PBRT_SYCL_KERNELS_ENABLED")
@@ -1129,6 +1152,10 @@ target_include_directories (pbrt_exe PRIVATE src src/ext)
 target_link_libraries (pbrt_exe PRIVATE ${ALL_PBRT_LIBS} pbrt_opt pbrt_warnings)
 if (PBRT_BUILD_SYCL_BACKEND)
   target_link_options (pbrt_exe PRIVATE ${PBRT_SYCL_LINK_OPTIONS})
+  # The SYCL device link resolves archive members in a single --only-needed
+  # pass, so SYCL_EXTERNAL definitions that appear in libpbrt_lib.a before
+  # their first user are dropped. Linking the objects directly avoids this.
+  target_sources (pbrt_exe PRIVATE $<TARGET_OBJECTS:pbrt_lib>)
 endif ()
 
 set_target_properties (pbrt_exe PROPERTIES OUTPUT_NAME pbrt)

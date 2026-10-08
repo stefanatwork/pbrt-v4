@@ -24,7 +24,13 @@ void *SYCLTrackedMemoryResource::do_allocate(size_t size, size_t alignment) {
     bool usedSYCLUSM = false;
 #if PBRT_HAVE_SYCL_HEADERS
     if (SYCLIsInitialized()) {
-        ptr = pbrt_sycl::aligned_alloc_shared(alignment, size, GetSYCLQueue());
+        // Use malloc_host (CPU-pinned) instead of malloc_shared to avoid Intel Arc dGPU
+        // page migration issues: on discrete GPUs, aligned_alloc_shared pages get migrated
+        // to GPU VRAM when any kernel runs, making CPU access fail until demand-paged back
+        // (which the current Intel driver does not implement reliably). malloc_host pins
+        // memory on the CPU side; GPU kernels access it over PCIe. This is slower for
+        // GPU-heavy kernels but correct for code that alternates CPU/GPU access.
+        ptr = pbrt_sycl::aligned_alloc_host(alignment, size, GetSYCLQueue());
         usedSYCLUSM = (ptr != nullptr);
     }
 #endif
