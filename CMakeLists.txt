@@ -32,12 +32,18 @@ option (PBRT_FLOAT_AS_DOUBLE "Use 64-bit floats" OFF)
 option (PBRT_BUILD_NATIVE_EXECUTABLE "Build executable optimized for CPU architecture of system pbrt was built on" ON)
 option (PBRT_DBG_LOGGING "Enable (very verbose!) debug logging" OFF)
 option (PBRT_BUILD_SYCL_BACKEND "Enable experimental SYCL wavefront backend scaffold" OFF)
+option (PBRT_BUILD_DUAL_GPU_BACKENDS "Build one executable with isolated OptiX and SYCL backend modules (Linux)" OFF)
+option (PBRT_BUILD_BACKEND_MODULE "Build the renderer as a loadable backend module" OFF)
 option (PBRT_NVTX "Insert NVTX annotations for NVIDIA Profiling and Debugging Tools" OFF)
 option (PBRT_NVML "Use NVML for GPU performance measurement" OFF)
 option (PBRT_USE_PREGENERATED_RGB_TO_SPECTRUM_TABLES "Use pregenerated rgbspectrum_*.cpp files rather than running rgb2spec_opt to generate them at build time" OFF)
 set (PBRT_OPTIX_PATH $ENV{PBRT_OPTIX_PATH} CACHE PATH "Path to OptiX SDK")
 set (PBRT_GPU_SHADER_MODEL "" CACHE STRING "")
 
+if (PBRT_BUILD_DUAL_GPU_BACKENDS)
+  include (cmake/DualGPUBackends.cmake)
+  return ()
+endif ()
 
 
 if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -218,13 +224,12 @@ include (CheckLanguage)
 check_language(CUDA)
 
 if (CMAKE_CUDA_COMPILER)
+  find_package (CUDA REQUIRED)
   if (CUDA_VERSION_MAJOR LESS 11)
     message (WARNING "pbrt-v4 requires CUDA version 11.0 or later but version ${CUDA_VERSION_MAJOR}.${CUDA_VERSION_MINOR}\
 was found. GPU support is therefore disabled. If you have multiple versions\
 of CUDA installed, please update your PATH.")
   else ()
-    find_package (CUDA REQUIRED)
-
     # This seems to be necessary starting with 3.17.1, but gives an error
     # about 17 being an unsupported version earlier...
     if (${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.17.0")
@@ -1144,8 +1149,13 @@ set_property (TARGET rgb2spec_opt PROPERTY FOLDER "cmd")
 ######################
 # Main renderer
 
-add_executable (pbrt_exe src/pbrt/cmd/pbrt.cpp)
-add_executable (pbrt::pbrt_exe ALIAS pbrt_exe)
+if (PBRT_BUILD_BACKEND_MODULE)
+  add_library (pbrt_exe MODULE src/pbrt/cmd/pbrt.cpp)
+  target_compile_definitions (pbrt_exe PRIVATE PBRT_BACKEND_MODULE)
+else ()
+  add_executable (pbrt_exe src/pbrt/cmd/pbrt.cpp)
+  add_executable (pbrt::pbrt_exe ALIAS pbrt_exe)
+endif ()
 
 target_compile_definitions (pbrt_exe PRIVATE ${PBRT_DEFINITIONS})
 target_compile_options (pbrt_exe PRIVATE ${PBRT_CXX_FLAGS})
@@ -1153,13 +1163,29 @@ target_include_directories (pbrt_exe PRIVATE src src/ext)
 target_link_libraries (pbrt_exe PRIVATE ${ALL_PBRT_LIBS} pbrt_opt pbrt_warnings)
 if (PBRT_BUILD_SYCL_BACKEND)
   target_link_options (pbrt_exe PRIVATE ${PBRT_SYCL_LINK_OPTIONS})
+  if (PBRT_BUILD_BACKEND_MODULE)
+    set_property (TARGET pbrt_exe APPEND PROPERTY BUILD_RPATH "${PBRT_CXX_COMPILER_ROOT}/lib")
+  endif ()
   # The SYCL device link resolves archive members in a single --only-needed
   # pass, so SYCL_EXTERNAL definitions that appear in libpbrt_lib.a before
   # their first user are dropped. Linking the objects directly avoids this.
   target_sources (pbrt_exe PRIVATE $<TARGET_OBJECTS:pbrt_lib>)
 endif ()
 
-set_target_properties (pbrt_exe PROPERTIES OUTPUT_NAME pbrt)
+if (PBRT_BUILD_BACKEND_MODULE)
+  if (PBRT_CUDA_ENABLED AND PBRT_BUILD_SYCL_BACKEND)
+    message (FATAL_ERROR "Backend modules must be compiled for one GPU backend at a time.")
+  elseif (PBRT_CUDA_ENABLED)
+    set (PBRT_BACKEND_NAME optix)
+  elseif (PBRT_BUILD_SYCL_BACKEND)
+    set (PBRT_BACKEND_NAME sycl)
+  else ()
+    message (FATAL_ERROR "Backend modules require either OptiX or SYCL.")
+  endif ()
+  set_target_properties (pbrt_exe PROPERTIES OUTPUT_NAME pbrt_backend_${PBRT_BACKEND_NAME})
+else ()
+  set_target_properties (pbrt_exe PROPERTIES OUTPUT_NAME pbrt)
+endif ()
 
 add_sanitizers (pbrt_exe)
 

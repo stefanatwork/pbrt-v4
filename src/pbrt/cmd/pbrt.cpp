@@ -114,7 +114,11 @@ static GPUBackend ParseGPUBackend(const std::string &name) {
 #endif
 
 // main program
+#ifdef PBRT_BACKEND_MODULE
+extern "C" int PBRTBackendMain(int argc, char *argv[]) {
+#else
 int main(int argc, char *argv[]) {
+#endif
     // Convert command-line arguments to vector of strings
     std::vector<std::string> args = GetCommandLineArguments(argv);
 
