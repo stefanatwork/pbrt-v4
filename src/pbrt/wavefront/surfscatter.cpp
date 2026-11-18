@@ -76,7 +76,9 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
     auto *shadowRayQueuePtr = shadowRayQueue;
     RayQueue *nextRayQueue = NextRayQueue(wavefrontDepth);
     auto queue = evalQueue->Get<MaterialEvalWorkItem<ConcreteMaterial>>();
-    auto evalOne = [=](int index) {
+    auto evalOne = [=] PBRT_CPU_GPU(int index) {
+            if (index >= queue->Size())
+                return;
             const MaterialEvalWorkItem<ConcreteMaterial> w = (*queue)[index];
             // Evaluate material and BSDF for ray intersection
             TextureEvaluator texEval;
@@ -337,8 +339,7 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
     };
     if (Options->useGPU)
 #ifdef PBRT_BUILD_GPU_RENDERER
-        BackendGPUParallelFor(desc.c_str(), queue->Size(),
-                              [=] PBRT_GPU(int index) mutable { evalOne(index); });
+        BackendGPUParallelFor(desc.c_str(), maxQueueSize, evalOne);
 #elif defined(PBRT_BUILD_SYCL_BACKEND)
         SYCLParallelFor(desc.c_str(), queue->Size(), [=](int index) mutable {
             evalOne(index);

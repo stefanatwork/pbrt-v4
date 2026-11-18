@@ -99,7 +99,11 @@ void InitPBRT(const PBRTOptions &opt) {
     if (Options->useGPU) {
 #if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
         if (Options->gpuBackend == GPUBackend::SYCL) {
+#ifdef PBRT_BUILD_SYCL_BACKEND
             SYCLInit();
+#else
+            LOG_FATAL("SYCL backend requested but this build does not include SYCL support.");
+#endif
         } else {
         #ifdef PBRT_BUILD_GPU_RENDERER
             CHECK_EQ(Options->gpuBackend, GPUBackend::OptiX);

@@ -403,6 +403,7 @@ of CUDA installed, please update your PATH.")
               -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/bin2c_wrapper.cmake
             VERBATIM
             DEPENDS "${lib_name}" $<TARGET_OBJECTS:${lib_name}>
+                    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bin2c_wrapper.cmake"
             COMMENT "Embedding PTX generated from ${cuda_file}"
           )
           set (${output_var} ${embedded_file})

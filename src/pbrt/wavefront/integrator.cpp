@@ -568,10 +568,12 @@ Float WavefrontPathIntegrator::Render() {
     if (Options->useGPU) {
         if (UsingOptiXGPUBackend())
             GPUWait();
-        else if (Options->gpuBackend == GPUBackend::SYCL)
-            SYCLWait();
     }
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        SYCLWait();
+#endif
     Float seconds = timer.ElapsedSeconds();
 
     // Shut down display server thread, if active
@@ -587,8 +589,8 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
     auto *infiniteLightsPtr = infiniteLights;
     auto *psState = &pixelSampleState;
     const LightSampler *lightSamplerPtr = &lightSampler;
-    auto escapedKernel = [=](int index) {
-        const EscapedRayWorkItem w = (*escapedRayQueuePtr)[index];
+    ForAllQueued("Handle escaped rays", escapedRayQueuePtr, maxQueueSize,
+                 [=] PBRT_CPU_GPU(EscapedRayWorkItem w) {
         SampledSpectrum L(0.f);
         for (const auto &light : *infiniteLightsPtr) {
             if (SampledSpectrum Le = light.Le(Ray(w.rayo, w.rayd), w.lambda); Le) {
@@ -611,20 +613,15 @@ void WavefrontPathIntegrator::HandleEscapedRays() {
             L += psState->L[w.pixelIndex];
             psState->L[w.pixelIndex] = L;
         }
-    };
-
-    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
-        SYCLParallelFor("Handle escaped rays", escapedRayQueuePtr->Size(), escapedKernel);
-    else
-        pbrt::ParallelFor(0, escapedRayQueuePtr->Size(), escapedKernel);
+    });
 }
 
 void WavefrontPathIntegrator::HandleEmissiveIntersection() {
     auto *hitAreaLightQueuePtr = hitAreaLightQueue;
     auto *psState = &pixelSampleState;
     const LightSampler *lightSamplerPtr = &lightSampler;
-    auto emissiveKernel = [=](int index) {
-        const HitAreaLightWorkItem w = (*hitAreaLightQueuePtr)[index];
+    ForAllQueued("Handle emissive intersections", hitAreaLightQueuePtr, maxQueueSize,
+                 [=] PBRT_CPU_GPU(HitAreaLightWorkItem w) {
         SampledSpectrum Le = w.areaLight.L(w.p, w.n, w.uv, w.wo, w.lambda);
         if (!Le)
             return;
@@ -646,13 +643,7 @@ void WavefrontPathIntegrator::HandleEmissiveIntersection() {
         SampledSpectrum L = w.beta * Le / denom;
         L += psState->L[w.pixelIndex];
         psState->L[w.pixelIndex] = L;
-    };
-
-    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
-        SYCLParallelFor("Handle emissive intersections", hitAreaLightQueuePtr->Size(),
-                        emissiveKernel);
-    else
-        pbrt::ParallelFor(0, hitAreaLightQueuePtr->Size(), emissiveKernel);
+    });
 }
 
 void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
@@ -841,9 +832,12 @@ void WavefrontPathIntegrator::StopDisplayThread() {
         // Another synchronization to make sure no kernels are running on the
         // GPU so that we can safely access unified memory from the CPU.
         GPUWait();
-    } else if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
-        SYCLWait();
+    }
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        SYCLWait();
+#endif
 }
 
 void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,

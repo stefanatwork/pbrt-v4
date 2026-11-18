@@ -23,6 +23,7 @@ void RenderWavefront(BasicScene &scene) {
 #if defined(PBRT_BUILD_GPU_RENDERER) || defined(PBRT_BUILD_SYCL_BACKEND)
     if (Options->useGPU) {
         if (Options->gpuBackend == GPUBackend::SYCL) {
+#ifdef PBRT_BUILD_SYCL_BACKEND
             pstd::pmr::memory_resource *memoryResource = nullptr;
 #ifdef PBRT_BUILD_GPU_RENDERER
             memoryResource = GPUTrackedMemoryResource();
@@ -40,6 +41,9 @@ void RenderWavefront(BasicScene &scene) {
             // malloc_host pins memory on the CPU; GPU accesses it over PCIe.
             Allocator syclAlloc(&SYCLTrackedMemoryResource::singleton);
             integrator = syclAlloc.new_object<WavefrontPathIntegrator>(memoryResource, scene);
+#else
+            LOG_FATAL("SYCL backend requested but this build does not include SYCL.");
+#endif
         } else {
 #ifdef PBRT_BUILD_GPU_RENDERER
             CHECK_EQ(Options->gpuBackend, GPUBackend::OptiX);

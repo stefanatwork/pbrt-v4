@@ -85,8 +85,12 @@ pstd::pmr::memory_resource *GPUTrackedMemoryResource() {
     CHECK(Options && Options->useGPU);
     if (Options->gpuBackend == GPUBackend::OptiX)
         return &CUDATrackedMemoryResource::singleton;
+#ifdef PBRT_BUILD_SYCL_BACKEND
     CHECK_EQ(Options->gpuBackend, GPUBackend::SYCL);
     return &SYCLTrackedMemoryResource::singleton;
+#else
+    LOG_FATAL("SYCL backend requested but this build does not include SYCL support.");
+#endif
 }
 
 }  // namespace pbrt

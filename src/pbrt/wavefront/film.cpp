@@ -56,7 +56,7 @@ void WavefrontPathIntegrator::UpdateFilm() {
         return;
     }
 #endif
-    pbrt::ParallelFor(0, maxQueueSizeLocal, [=](int64_t pixelIndex64) {
+    ParallelFor("Update film", maxQueueSizeLocal, [=] PBRT_CPU_GPU(int64_t pixelIndex64) {
             int pixelIndex = int(pixelIndex64);
             // Check pixel against film bounds
             Point2i pPixel = psState->pPixel[pixelIndex];

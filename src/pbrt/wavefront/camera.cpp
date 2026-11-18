@@ -125,10 +125,12 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, const Transform *moving
         return;
     }
 #endif
-    pbrt::ParallelFor(0, maxQueueSizeLocal,
-                      [rayQueue, psState, integratorSampler, filmLocal, y0, sampleIndex,
-                       filterLocal, cameraLocal, movingFromCamera, disablePixelJitter,
-                       disableWavelengthJitter, initVisibleSurface](int64_t pixelIndex64) {
+    Transform movingFromCameraLocal = *movingFromCamera;
+    ParallelFor(
+        "Generate camera rays", maxQueueSizeLocal,
+        [rayQueue, psState, integratorSampler, filmLocal, y0, sampleIndex, filterLocal,
+         cameraLocal, movingFromCameraLocal, disablePixelJitter, disableWavelengthJitter,
+         initVisibleSurface] PBRT_CPU_GPU(int64_t pixelIndex64) {
             int pixelIndex = int(pixelIndex64);
             // Enqueue camera ray and set pixel state for sample
             // Compute pixel coordinates for _pixelIndex_
@@ -169,7 +171,7 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, const Transform *moving
             pstd::optional<CameraRay> cameraRay =
                 cameraLocal.GenerateRay(cameraSample, lambda);
             if (cameraRay)
-                cameraRay->ray = (*movingFromCamera)(cameraRay->ray);
+                cameraRay->ray = movingFromCameraLocal(cameraRay->ray);
 
             // Initialize remainder of _PixelSampleState_ for ray
             psState->L[pixelIndex] = SampledSpectrum(0.f);

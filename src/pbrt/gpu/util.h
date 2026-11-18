@@ -12,7 +12,9 @@
 #include <pbrt/util/parallel.h>
 #include <pbrt/util/progressreporter.h>
 #include <pbrt/options.h>
+#ifdef PBRT_BUILD_SYCL_BACKEND
 #include <pbrt/gpu/sycl/device.h>
+#endif
 
 #include <map>
 #include <typeindex>
@@ -132,15 +134,17 @@ void GPUNameStream(cudaStream_t stream, const char *name);
 
 template <typename F>
 inline void BackendGPUParallelFor(const char *description, int nItems, F func) {
-    if (UsingOptiXGPUBackend()) {
-        GPUParallelFor(description, nItems, func);
-        return;
-    }
+#if defined(PBRT_BUILD_SYCL_BACKEND) && !defined(__CUDACC__)
     if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
         SYCLParallelFor(description, nItems, func);
         return;
     }
-    pbrt::ParallelFor(0, nItems, func);
+#endif
+    if (UsingOptiXGPUBackend()) {
+        GPUParallelFor(description, nItems, func);
+        return;
+    }
+    LOG_FATAL("No compiled GPU dispatch is available for the selected backend.");
 }
 
 }  // namespace pbrt
