@@ -42,9 +42,15 @@ PBRT_CPU_GPU RGBSigmoidPolynomial RGBToSpectrumTable::operator()(RGB rgb) const 
            rgb[1] <= 1.f && rgb[2] <= 1.f);
 
     // Handle uniform _rgb_ values
-    if (rgb[0] == rgb[1] && rgb[1] == rgb[2])
+    if (rgb[0] == rgb[1] && rgb[1] == rgb[2]) {
+        // Avoid division by zero, which approximate math may turn into NaN.
+        if (rgb[0] == 0)
+            return RGBSigmoidPolynomial(0, 0, -Infinity);
+        if (rgb[0] == 1)
+            return RGBSigmoidPolynomial(0, 0, Infinity);
         return RGBSigmoidPolynomial(0, 0,
                                     (rgb[0] - .5f) / std::sqrt(rgb[0] * (1 - rgb[0])));
+    }
 
     // Find maximum component and compute remapped component values
     int maxc =

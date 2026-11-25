@@ -125,6 +125,14 @@ TEST(RGBAlbedoSpectrum, MaxValue) {
     }
 }
 
+TEST(RGBAlbedoSpectrum, UniformEndpoints) {
+    for (Float value : {0.f, 1.f}) {
+        RGBAlbedoSpectrum spectrum(*RGBColorSpace::sRGB, RGB(value, value, value));
+        for (Float lambda : {360.f, 550.f, 830.f})
+            EXPECT_FLOAT_EQ(spectrum(lambda), value);
+    }
+}
+
 TEST(RGBAlbedoSpectrum, RoundTripsRGB) {
     RNG rng;
     const RGBColorSpace &cs = *RGBColorSpace::sRGB;

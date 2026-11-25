@@ -605,7 +605,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 if (g.nativeTriangle) {
                     const Triangle *tri = nullptr;
                     if (const GeometricPrimitive *gp =
-                            g.primitive.Cast<GeometricPrimitive>()) {
+                            g.primitive.CastOrNullptr<GeometricPrimitive>()) {
                         tri = gp->GetShape().Cast<Triangle>();
                         if (tri) {
                             info.type = SyclGPUHitInfo::Type::NativeTriangle;
@@ -618,7 +618,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                                 gp->GetMediumInterface().IsMediumTransition();
                         }
                     } else if (const SimplePrimitive *sp =
-                                   g.primitive.Cast<SimplePrimitive>()) {
+                                   g.primitive.CastOrNullptr<SimplePrimitive>()) {
                         tri = sp->GetShape().Cast<Triangle>();
                         if (tri) {
                             info.type = SyclGPUHitInfo::Type::NativeTriangle;
@@ -659,12 +659,14 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                     int primIdx = group.primIndices[k];
                     int triIdx  = group.triIndices[k];
                     const Primitive &prim = prims[primIdx];
-                    if (const GeometricPrimitive *gp = prim.Cast<GeometricPrimitive>()) {
+                    if (const GeometricPrimitive *gp =
+                            prim.CastOrNullptr<GeometricPrimitive>()) {
                         matsArr[triIdx]   = gp->GetMaterial();
                         alsArr[triIdx]    = gp->GetAreaLight();
                         medArr[triIdx]    = gp->GetMediumInterface();
                         hasMedArr[triIdx] = gp->GetMediumInterface().IsMediumTransition();
-                    } else if (const SimplePrimitive *sp = prim.Cast<SimplePrimitive>()) {
+                    } else if (const SimplePrimitive *sp =
+                                   prim.CastOrNullptr<SimplePrimitive>()) {
                         matsArr[triIdx] = sp->GetMaterial();
                     }
                 }

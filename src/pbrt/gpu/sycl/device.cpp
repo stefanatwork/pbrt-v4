@@ -104,13 +104,8 @@ void SYCLInit() {
         const pbrt_sycl::device &d = devices[selected];
         pbrt_sycl::context context(d);
         gSYCLQueue = pbrt_sycl::queue(context, d, [](pbrt_sycl::exception_list exceptions) {
-            for (const auto &e : exceptions) {
-                try {
-                    std::rethrow_exception(e);
-                } catch (const std::exception &ex) {
-                    LOG_ERROR("SYCL async exception: %s", ex.what());
-                }
-            }
+            for (const auto &e : exceptions)
+                std::rethrow_exception(e);
         });
 
         // Smoke test that queue submission works.
