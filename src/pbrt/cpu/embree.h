@@ -97,7 +97,9 @@ class EmbreeAccelerationStructure {
         const TriangleMesh *mesh = nullptr;
         std::vector<int> primIndices;
         std::vector<int> triIndices;
+        std::vector<Primitive> trianglePrimitives;
     };
+    static void MeshTriangleFilterFunc(const RTCFilterFunctionNArguments *args);
     struct MeshGeomEntry {
         unsigned int geomID;
         int groupIndex;
@@ -110,6 +112,7 @@ class EmbreeAccelerationStructure {
     std::unordered_map<unsigned int, size_t> geomIDToIndex;
     std::vector<MeshGroup> meshGroups;
     std::vector<MeshGeomEntry> meshGeomEntries;
+    bool cpuFiltersEnabled = true;
     RTCDevice device = nullptr;
     RTCScene scene = nullptr;
 #if defined(PBRT_BUILD_SYCL_BACKEND)

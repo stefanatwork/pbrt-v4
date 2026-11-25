@@ -6,6 +6,7 @@
 
 #include <pbrt/cameras.h>
 #include <pbrt/cpu/aggregates.h>
+#include <pbrt/cpu/embree.h>
 #include <pbrt/cpu/integrators.h>
 #include <pbrt/filters.h>
 #include <pbrt/lights.h>
@@ -18,12 +19,124 @@
 #include <pbrt/util/color.h>
 #include <pbrt/util/colorspace.h>
 #include <pbrt/util/image.h>
+#include <pbrt/util/mesh.h>
 #include <pbrt/util/spectrum.h>
 #include <pbrt/util/vecmath.h>
 
 #include <memory>
 
 using namespace pbrt;
+
+TEST(EmbreeAlpha, GroupedTriangles) {
+    Transform identity;
+    TriangleMesh mesh(identity, false, {0, 1, 2, 3, 4, 5},
+                      {{-2, -2, 1}, {2, -2, 1}, {0, 2, 1},
+                       {-2, -2, 2}, {2, -2, 2}, {0, 2, 2}},
+                      {}, {}, {}, {}, Allocator());
+    auto triangles = Triangle::CreateTriangles(&mesh, Allocator());
+    ASSERT_EQ(triangles.size(), 2);
+    MediumInterface medium;
+    FloatConstantTexture transparent(0), fractional(.5f);
+    SimplePrimitive rear(triangles[1], nullptr);
+
+    EmbreeAggregate partialMesh({Primitive(&rear)});
+    Ray center(Point3f(0, 0, 0), Vector3f(0, 0, 1));
+    EXPECT_FALSE(partialMesh.Intersect(center, 1.5f).has_value());
+    EXPECT_FALSE(partialMesh.IntersectP(center, 1.5f));
+    EXPECT_TRUE(partialMesh.IntersectP(center, 3));
+
+    for (FloatTexture alpha : {FloatTexture(&transparent), FloatTexture(&fractional)}) {
+        GeometricPrimitive front(triangles[0], nullptr, nullptr, medium, alpha);
+        std::vector<Primitive> prims = {Primitive(&front), Primitive(&rear)};
+        BVHAggregate bvh(prims);
+        EmbreeAggregate embree(prims);
+        int frontHits = 0, rearHits = 0;
+        for (int i = 0; i < 100; ++i) {
+            Ray ray(Point3f(-.5f + .01f * i, 0, 0), Vector3f(0, 0, 1));
+            auto expected = bvh.Intersect(ray, 3);
+            auto actual = embree.Intersect(ray, 3);
+            ASSERT_TRUE(expected.has_value());
+            ASSERT_TRUE(actual.has_value());
+            EXPECT_NEAR(actual->tHit, expected->tHit, 1e-5f);
+            EXPECT_EQ(embree.IntersectP(ray, 1.5f), bvh.IntersectP(ray, 1.5f));
+            EXPECT_TRUE(embree.IntersectP(ray, 3));
+            if (actual->tHit < 1.5f)
+                ++frontHits;
+            else
+                ++rearHits;
+        }
+        EXPECT_GT(rearHits, 0);
+        if (alpha == FloatTexture(&fractional))
+            EXPECT_GT(frontHits, 0);
+        else
+            EXPECT_EQ(frontHits, 0);
+    }
+}
+
+TEST(EmbreeAlpha, CoincidentAndInstancedTriangles) {
+    Transform identity;
+    TriangleMesh mesh(identity, false, {0, 1, 2},
+                      {{-2, -2, 1}, {2, -2, 1}, {0, 2, 1}},
+                      {}, {}, {}, {}, Allocator());
+    TriangleMesh opaqueMesh(identity, false, {0, 1, 2},
+                            {{-2, -2, 1}, {2, -2, 1}, {0, 2, 1}},
+                            {}, {}, {}, {}, Allocator());
+    auto triangles = Triangle::CreateTriangles(&mesh, Allocator());
+    auto opaqueTriangles = Triangle::CreateTriangles(&opaqueMesh, Allocator());
+    MediumInterface medium;
+    FloatConstantTexture transparent(0);
+    GeometricPrimitive masked(triangles[0], nullptr, nullptr, medium, &transparent);
+    SimplePrimitive opaque(opaqueTriangles[0], nullptr);
+    Transform translate = Translate(Vector3f(0, 0, 1));
+    TransformedPrimitive instance(Primitive(&masked), &translate);
+    Ray ray(Point3f(0, 0, 0), Vector3f(0, 0, 1));
+
+    EmbreeAggregate coincident({Primitive(&masked), Primitive(&opaque)});
+    EXPECT_TRUE(coincident.Intersect(ray, 3).has_value());
+    EXPECT_TRUE(coincident.IntersectP(ray, 3));
+
+    EmbreeAggregate instanced({Primitive(&instance), Primitive(&opaque)});
+    auto hit = instanced.Intersect(ray, 3);
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_NEAR(hit->tHit, 1, 1e-5f);
+    EmbreeAggregate maskedInstance({Primitive(&instance)});
+    EXPECT_FALSE(maskedInstance.Intersect(ray, 3).has_value());
+    EXPECT_FALSE(maskedInstance.IntersectP(ray, 3));
+    EXPECT_FALSE(instanced.IntersectP(
+        Ray(Point3f(0, 0, 1.5f), Vector3f(0, 0, 1)), 1));
+}
+
+TEST(EmbreeAlpha, UserPrimitiveAndFractionalInstance) {
+    Transform identity, translate = Translate(Vector3f(0, 0, 3));
+    Sphere sphere(&identity, &identity, false, 1, -1, 1, 360);
+    MediumInterface medium;
+    FloatConstantTexture transparent(0), fractional(.5f);
+    GeometricPrimitive maskedSphere(&sphere, nullptr, nullptr, medium, &transparent);
+    EmbreeAggregate embreeSphere({Primitive(&maskedSphere)});
+    Ray sphereRay(Point3f(0, 0, -3), Vector3f(0, 0, 1));
+    EXPECT_FALSE(embreeSphere.Intersect(sphereRay, 10).has_value());
+    EXPECT_FALSE(embreeSphere.IntersectP(sphereRay, 10));
+
+    TriangleMesh mesh(identity, false, {0, 1, 2},
+                      {{-2, -2, 0}, {2, -2, 0}, {0, 2, 0}},
+                      {}, {}, {}, {}, Allocator());
+    auto triangles = Triangle::CreateTriangles(&mesh, Allocator());
+    GeometricPrimitive maskedTriangle(triangles[0], nullptr, nullptr, medium, &fractional);
+    TransformedPrimitive instance(Primitive(&maskedTriangle), &translate);
+    std::vector<Primitive> prims = {Primitive(&instance)};
+    BVHAggregate bvh(prims);
+    EmbreeAggregate embree(prims);
+    int hits = 0, misses = 0;
+    for (int i = 0; i < 100; ++i) {
+        Ray ray(Point3f(-.5f + .01f * i, 0, 0), Vector3f(0, 0, 1));
+        bool expected = bvh.Intersect(ray, 5).has_value();
+        EXPECT_EQ(embree.Intersect(ray, 5).has_value(), expected);
+        EXPECT_EQ(embree.IntersectP(ray, 5), bvh.IntersectP(ray, 5));
+        expected ? ++hits : ++misses;
+    }
+    EXPECT_GT(hits, 0);
+    EXPECT_GT(misses, 0);
+}
 
 static std::string inTestDir(const std::string &path) {
     return path;

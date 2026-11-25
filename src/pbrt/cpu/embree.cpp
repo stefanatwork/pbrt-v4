@@ -120,6 +120,8 @@ static bool TriangleHitPassesAlpha(const Primitive &prim, const RTCRay &rtcRay,
         return true;
 
     const GeometricPrimitive *gp = prim.Cast<GeometricPrimitive>();
+    if (!gp->GetAlphaTexture())
+        return true;
     const Shape &shape = gp->GetShape();
     if (!shape.Is<Triangle>())
         return true;
@@ -238,6 +240,20 @@ static void TriangleOccludedFilterFunc(const RTCFilterFunctionNArguments *args) 
         args->valid[0] = 0;
 }
 
+void EmbreeAccelerationStructure::MeshTriangleFilterFunc(
+    const RTCFilterFunctionNArguments *args) {
+    assert(args->N == 1);
+    if (!args->valid[0])
+        return;
+    const auto *group = static_cast<const MeshGroup *>(args->geometryUserPtr);
+    RTCHit hit = rtcGetHitFromHitN(args->hit, args->N, 0);
+    if (hit.primID >= group->trianglePrimitives.size() ||
+        !group->trianglePrimitives[hit.primID] ||
+        !TriangleHitPassesAlpha(group->trianglePrimitives[hit.primID],
+                                rtcGetRayFromRayN(args->ray, args->N, 0), hit))
+        args->valid[0] = 0;
+}
+
 // EmbreeAccelerationStructure Implementation
 EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     const std::vector<Primitive> &prims) {
@@ -282,6 +298,12 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     if (!scene) {
         ErrorExit("Failed to create Embree scene");
     }
+    bool useSYCL = false;
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+    useSYCL = Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL;
+#endif
+    cpuFiltersEnabled = !useSYCL;
+
     rtcSetSceneFlags(scene, RTC_SCENE_FLAG_ROBUST);
 
     // Add primitives to scene, using native Embree geometries where possible
@@ -304,16 +326,21 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             meshGroupMap.emplace(mesh, (int)meshGroups.size());
             meshGroups.push_back({});
             meshGroups.back().mesh = mesh;
+            meshGroups.back().trianglePrimitives.resize(mesh->nTriangles);
             it = meshGroupMap.find(mesh);
         }
         meshGroups[it->second].primIndices.push_back((int)i);
         meshGroups[it->second].triIndices.push_back(tri->GetTriangleIndex());
+        meshGroups[it->second].trianglePrimitives[tri->GetTriangleIndex()] = prims[i];
     }
 
     auto createNonInstancedGeometry = [&](GeometryData &geom) {
         RTCGeometry rtcGeom = nullptr;
         const Triangle *tri = GetTriangleShape(geom.primitive);
         const Curve *curve = GetCurveShape(geom.primitive);
+        const auto *gp = geom.primitive.CastOrNullptr<GeometricPrimitive>();
+        if (!useSYCL && curve && gp && gp->GetAlphaTexture())
+            curve = nullptr;
         if (tri) {
             // Create native triangle geometry for Triangle shapes
             rtcGeom = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
@@ -455,7 +482,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
 
         RTCGeometry rtcGeom = nullptr;
         const TransformedPrimitive *tp = GetTransformedPrimitive(geom.primitive);
-        if (tp && tp->GetRenderFromPrimitive()) {
+        if (useSYCL && tp && tp->GetRenderFromPrimitive()) {
             const Primitive &instanceBase = tp->GetPrimitive();
             PrimitiveKey key = GetPrimitiveKey(instanceBase);
             auto iter = instanceSceneCache.find(key);
@@ -539,6 +566,17 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             indices[3 * ti + 0] = mesh->vertexIndices[3 * ti + 0];
             indices[3 * ti + 1] = mesh->vertexIndices[3 * ti + 1];
             indices[3 * ti + 2] = mesh->vertexIndices[3 * ti + 2];
+        }
+        if (!useSYCL) {
+            bool needsFilter = group.primIndices.size() != size_t(mesh->nTriangles);
+            for (Primitive prim : group.trianglePrimitives)
+                if (const auto *gp = prim.CastOrNullptr<GeometricPrimitive>())
+                    needsFilter |= bool(gp->GetAlphaTexture());
+            if (needsFilter) {
+                rtcSetGeometryUserData(rtcGeom, (void *)&group);
+                rtcSetGeometryIntersectFilterFunction(rtcGeom, MeshTriangleFilterFunc);
+                rtcSetGeometryOccludedFilterFunction(rtcGeom, MeshTriangleFilterFunc);
+            }
         }
 
 #if defined(PBRT_BUILD_SYCL_BACKEND)
@@ -764,6 +802,7 @@ pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
     unsigned int geomID = rayhit.hit.geomID;
     unsigned int primID = rayhit.hit.primID;
     const Primitive *prim = nullptr;
+    bool groupedTriangle = false;
 
     auto iter = geomIDToIndex.find(geomID);
     if (iter != geomIDToIndex.end()) {
@@ -774,15 +813,10 @@ pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
         for (const auto &me : meshGeomEntries) {
             if (me.geomID == geomID) {
                 const MeshGroup &group = meshGroups[me.groupIndex];
-                // Find primitive for this triangle index
-                for (size_t k = 0; k < group.triIndices.size(); ++k) {
-                    if ((unsigned int)group.triIndices[k] == primID) {
-                        int primIdx = group.primIndices[k];
-                        if (primIdx >= 0 && primIdx < (int)prims.size()) {
-                            prim = &prims[primIdx];
-                            break;
-                        }
-                    }
+                if (primID < group.trianglePrimitives.size() &&
+                    group.trianglePrimitives[primID]) {
+                    prim = &group.trianglePrimitives[primID];
+                    groupedTriangle = true;
                 }
                 break;
             }
@@ -794,6 +828,15 @@ pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
 
     Float candidateTMax = std::min(
         tMax, Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f);
+    if (groupedTriangle && cpuFiltersEnabled) {
+        if (const auto *gp = prim->CastOrNullptr<GeometricPrimitive>()) {
+            auto si = gp->GetShape().Intersect(ray, candidateTMax);
+            if (si)
+                si->intr.SetIntersectionProperties(gp->GetMaterial(), gp->GetAreaLight(),
+                                                   &gp->GetMediumInterface(), ray.medium);
+            return si;
+        }
+    }
     return prim->Intersect(ray, candidateTMax);
 }
 
