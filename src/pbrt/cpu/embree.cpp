@@ -473,7 +473,37 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     };
 
     std::unordered_map<PrimitiveKey, RTCScene, PrimitiveKeyHash> instanceSceneCache;
+    constexpr size_t maxCurvesPerGeometry = 1 << 20;
+    int currentCurveGroup[2] = {-1, -1};
     for (size_t i = 0; i < prims.size(); ++i) {
+        // Masked curves need pbrt's intersection callback for alpha testing.
+        // Keep the SYCL path unchanged until it supports grouped curve hits.
+        const Curve *curve = !useSYCL ? GetCurveShape(prims[i]) : nullptr;
+        const auto *gp = prims[i].CastOrNullptr<GeometricPrimitive>();
+        if (curve && !(gp && gp->GetAlphaTexture())) {
+            bool ribbon;
+            switch (curve->GetType()) {
+            case CurveType::Flat:
+            case CurveType::Cylinder:
+                ribbon = false;
+                break;
+            case CurveType::Ribbon:
+                ribbon = true;
+                break;
+            default:
+                ErrorExit("Unhandled curve type");
+            }
+            int &groupIndex = currentCurveGroup[ribbon];
+            if (groupIndex < 0 ||
+                curveGroups[groupIndex].primIndices.size() == maxCurvesPerGeometry) {
+                groupIndex = int(curveGroups.size());
+                curveGroups.push_back({});
+                curveGroups.back().ribbon = ribbon;
+            }
+            curveGroups[groupIndex].primIndices.push_back(int(i));
+            continue;
+        }
+
         geometries.push_back({});
         GeometryData &geom = geometries.back();
         geom.owner = this;
@@ -538,6 +568,57 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         geom.geomID = rtcAttachGeometry(scene, rtcGeom);
         geomIDToIndex[geom.geomID] = geometries.size() - 1;
         rtcReleaseGeometry(rtcGeom);
+    }
+
+    for (size_t gi = 0; gi < curveGroups.size(); ++gi) {
+        const CurveGroup &group = curveGroups[gi];
+        size_t nCurves = group.primIndices.size();
+        RTCGeometry rtcGeom = rtcNewGeometry(
+            device, group.ribbon ? RTC_GEOMETRY_TYPE_NORMAL_ORIENTED_BEZIER_CURVE
+                                 : RTC_GEOMETRY_TYPE_FLAT_BEZIER_CURVE);
+        if (!rtcGeom)
+            ErrorExit("Failed to create Embree curve geometry");
+        float *vertices = (float *)rtcSetNewGeometryBuffer(
+            rtcGeom, RTC_BUFFER_TYPE_VERTEX, 0, RTC_FORMAT_FLOAT4,
+            4 * sizeof(float), 4 * nCurves);
+        unsigned int *indices = (unsigned int *)rtcSetNewGeometryBuffer(
+            rtcGeom, RTC_BUFFER_TYPE_INDEX, 0, RTC_FORMAT_UINT,
+            sizeof(unsigned int), nCurves);
+        float *normals = nullptr;
+        if (group.ribbon)
+            normals = (float *)rtcSetNewGeometryBuffer(
+                rtcGeom, RTC_BUFFER_TYPE_NORMAL, 0, RTC_FORMAT_FLOAT3,
+                3 * sizeof(float), 4 * nCurves);
+        if (!vertices || !indices || (group.ribbon && !normals))
+            ErrorExit("Failed to allocate Embree curve buffers");
+
+        for (size_t ci = 0; ci < nCurves; ++ci) {
+            const Curve *curve = GetCurveShape(prims[group.primIndices[ci]]);
+            Point3f cp[4];
+            Float width[4];
+            curve->GetEmbreeControlPoints(cp);
+            curve->GetEmbreeWidths(width);
+            Normal3f n[4];
+            if (normals)
+                curve->GetEmbreeNormals(n);
+            indices[ci] = 4 * ci;
+            for (int j = 0; j < 4; ++j) {
+                size_t v = 4 * ci + j;
+                vertices[4 * v + 0] = cp[j].x;
+                vertices[4 * v + 1] = cp[j].y;
+                vertices[4 * v + 2] = cp[j].z;
+                vertices[4 * v + 3] = 0.5f * width[j];
+                if (normals) {
+                    normals[3 * v + 0] = n[j].x;
+                    normals[3 * v + 1] = n[j].y;
+                    normals[3 * v + 2] = n[j].z;
+                }
+            }
+        }
+        rtcCommitGeometry(rtcGeom);
+        unsigned int geomID = rtcAttachGeometry(scene, rtcGeom);
+        rtcReleaseGeometry(rtcGeom);
+        curveGeomToGroup[geomID] = gi;
     }
 
     // Create one Embree geometry per TriangleMesh group to avoid O(triangles)
@@ -771,7 +852,7 @@ void EmbreeAccelerationStructure::StoreSYCLUserHit(unsigned int rayID,
 
 pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
     const Ray &ray, Float tMax) const {
-    if (!scene || geometries.empty()) {
+    if (!scene || prims.empty()) {
         return {};
     }
 
@@ -808,6 +889,11 @@ pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
     if (iter != geomIDToIndex.end()) {
         const GeometryData &geom = geometries[iter->second];
         prim = &geom.primitive;
+    } else if (auto curveIt = curveGeomToGroup.find(geomID);
+               curveIt != curveGeomToGroup.end()) {
+        const CurveGroup &group = curveGroups[curveIt->second];
+        if (primID < group.primIndices.size())
+            prim = &prims[group.primIndices[primID]];
     } else {
         // Check mesh grouped geometries
         for (const auto &me : meshGeomEntries) {
@@ -841,7 +927,7 @@ pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
 }
 
 bool EmbreeAccelerationStructure::IntersectP(const Ray &ray, Float tMax) const {
-    if (!scene || geometries.empty()) {
+    if (!scene || prims.empty()) {
         return false;
     }
 

@@ -104,6 +104,10 @@ class EmbreeAccelerationStructure {
         unsigned int geomID;
         int groupIndex;
     };
+    struct CurveGroup {
+        std::vector<int> primIndices;
+        bool ribbon = false;
+    };
 
     std::vector<Primitive> prims;
     std::vector<GeometryData> geometries;
@@ -112,6 +116,8 @@ class EmbreeAccelerationStructure {
     std::unordered_map<unsigned int, size_t> geomIDToIndex;
     std::vector<MeshGroup> meshGroups;
     std::vector<MeshGeomEntry> meshGeomEntries;
+    std::vector<CurveGroup> curveGroups;
+    std::unordered_map<unsigned int, size_t> curveGeomToGroup;
     bool cpuFiltersEnabled = true;
     RTCDevice device = nullptr;
     RTCScene scene = nullptr;

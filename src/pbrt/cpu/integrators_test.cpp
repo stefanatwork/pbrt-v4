@@ -27,6 +27,97 @@
 
 using namespace pbrt;
 
+TEST(EmbreeCurves, GroupedHitsAndAlpha) {
+    Transform identity;
+    Normal3f normals[] = {{0, 0, 1}, {0, 0, 1}};
+    DiffuseMaterial materialA(nullptr, nullptr, nullptr);
+    DiffuseMaterial materialB(nullptr, nullptr, nullptr);
+    CurveType types[] = {CurveType::Flat, CurveType::Flat, CurveType::Cylinder,
+                         CurveType::Ribbon};
+    std::vector<std::unique_ptr<CurveCommon>> commons;
+    std::vector<std::unique_ptr<Curve>> curves;
+    std::vector<std::unique_ptr<SimplePrimitive>> simplePrims;
+    std::vector<Primitive> prims;
+    for (int i = 0; i < 4; ++i) {
+        Float x = i - 2;
+        Point3f cp[] = {{x, -1, 3}, {x, -1.f / 3, 3},
+                        {x, 1.f / 3, 3}, {x, 1, 3}};
+        commons.push_back(std::make_unique<CurveCommon>(
+            pstd::MakeConstSpan(cp), .4f, .4f, types[i], pstd::MakeConstSpan(normals),
+            &identity, &identity, false));
+        curves.push_back(std::make_unique<Curve>(commons.back().get(), 0, 1));
+        simplePrims.push_back(std::make_unique<SimplePrimitive>(
+            curves.back().get(), i % 2 ? Material(&materialB) : Material(&materialA)));
+        prims.emplace_back(simplePrims.back().get());
+    }
+
+    // A masked curve in front of one grouped curve must not hide it.
+    Point3f cp[] = {{-1, -1, 2}, {-1, -1.f / 3, 2},
+                    {-1, 1.f / 3, 2}, {-1, 1, 2}};
+    CurveCommon maskedCommon(pstd::MakeConstSpan(cp), .4f, .4f, CurveType::Flat,
+                             pstd::MakeConstSpan(normals), &identity, &identity, false);
+    Curve maskedCurve(&maskedCommon, 0, 1);
+    MediumInterface medium;
+    FloatConstantTexture transparent(0);
+    GeometricPrimitive masked(&maskedCurve, &materialA, nullptr, medium, &transparent);
+    prims.emplace_back(&masked);
+
+    TriangleMesh mesh(identity, false, {0, 1, 2},
+                      {{2, -1, 3}, {4, -1, 3}, {3, 1, 3}},
+                      {}, {}, {}, {}, Allocator());
+    auto triangles = Triangle::CreateTriangles(&mesh, Allocator());
+    SimplePrimitive triangle(triangles[0], &materialB);
+    prims.emplace_back(&triangle);
+
+    EmbreeAggregate embree(prims);
+    for (int i = 0; i < 4; ++i) {
+        Ray ray(Point3f(i - 2, 0, 0), Vector3f(0, 0, 1));
+        auto expected = simplePrims[i]->Intersect(ray, 5);
+        auto actual = embree.Intersect(ray, 5);
+        ASSERT_TRUE(expected.has_value());
+        ASSERT_TRUE(actual.has_value());
+        EXPECT_NEAR(actual->tHit, expected->tHit, 1e-5f);
+        EXPECT_EQ(actual->intr.material, expected->intr.material);
+        EXPECT_FALSE(embree.IntersectP(ray, 2.5f));
+        EXPECT_TRUE(embree.IntersectP(ray, 5));
+    }
+
+    // Also cover a scene containing only grouped curves.
+    EmbreeAggregate onlyCurves({prims[0], prims[1]});
+    Ray ray(Point3f(-1, 0, 0), Vector3f(0, 0, 1));
+    auto hit = onlyCurves.Intersect(ray, 5);
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_EQ(hit->intr.material, Material(&materialB));
+    EXPECT_TRUE(onlyCurves.IntersectP(ray, 5));
+
+    Ray triangleRay(Point3f(3, 0, 0), Vector3f(0, 0, 1));
+    auto triangleHit = embree.Intersect(triangleRay, 5);
+    ASSERT_TRUE(triangleHit.has_value());
+    EXPECT_EQ(triangleHit->intr.material, Material(&materialB));
+    EXPECT_TRUE(embree.IntersectP(triangleRay, 5));
+
+    FloatConstantTexture fractional(.5f);
+    GeometricPrimitive fractionalCurve(&maskedCurve, &materialA, nullptr, medium,
+                                       &fractional);
+    std::vector<Primitive> alphaPrims = {Primitive(&fractionalCurve), prims[1]};
+    BVHAggregate bvh(alphaPrims);
+    EmbreeAggregate alphaEmbree(alphaPrims);
+    int frontHits = 0, rearHits = 0;
+    for (int i = 0; i < 100; ++i) {
+        Ray alphaRay(Point3f(-1.15f + .003f * i, 0, 0), Vector3f(0, 0, 1));
+        auto expected = bvh.Intersect(alphaRay, 5);
+        auto actual = alphaEmbree.Intersect(alphaRay, 5);
+        ASSERT_TRUE(expected.has_value());
+        ASSERT_TRUE(actual.has_value());
+        EXPECT_NEAR(actual->tHit, expected->tHit, 1e-5f);
+        EXPECT_EQ(alphaEmbree.IntersectP(alphaRay, 2.5f),
+                  bvh.IntersectP(alphaRay, 2.5f));
+        actual->tHit < 2.5f ? ++frontHits : ++rearHits;
+    }
+    EXPECT_GT(frontHits, 0);
+    EXPECT_GT(rearHits, 0);
+}
+
 TEST(EmbreeAlpha, GroupedTriangles) {
     Transform identity;
     TriangleMesh mesh(identity, false, {0, 1, 2, 3, 4, 5},
