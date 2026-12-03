@@ -4,6 +4,7 @@
 
 #include <pbrt/cpu/embree.h>
 
+#include <pbrt/cpu/aggregates.h>
 #include <pbrt/cpu/primitive.h>
 #include <pbrt/options.h>
 #include <pbrt/paramdict.h>
@@ -255,8 +256,17 @@ void EmbreeAccelerationStructure::MeshTriangleFilterFunc(
 }
 
 // EmbreeAccelerationStructure Implementation
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+EmbreeAccelerationStructure::EmbreeAccelerationStructure(
+    const std::vector<Primitive> &prims)
+    : EmbreeAccelerationStructure(prims, nullptr) {}
+
+EmbreeAccelerationStructure::EmbreeAccelerationStructure(
+    const std::vector<Primitive> &prims, RTCDevice sharedDevice) {
+#else
 EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     const std::vector<Primitive> &prims) {
+#endif
     if (prims.empty()) {
         device = nullptr;
         scene = nullptr;
@@ -266,7 +276,10 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
 
     // Create Embree device
 #if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
-    if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
+    if (sharedDevice) {
+        device = sharedDevice;
+        rtcRetainDevice(device);
+    } else if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
         SYCLRuntimeAvailable() && SYCLIsInitialized()) {
         auto &queue = GetSYCLQueue();
         if (!rtcIsSYCLDeviceSupported(queue.get_device())) {
@@ -473,6 +486,9 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     };
 
     std::unordered_map<PrimitiveKey, RTCScene, PrimitiveKeyHash> instanceSceneCache;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    std::unordered_map<RTCScene, EmbreeAccelerationStructure *> childAccelerators;
+#endif
     constexpr size_t maxCurvesPerGeometry = 1 << 20;
     int currentCurveGroup[2] = {-1, -1};
     for (size_t i = 0; i < prims.size(); ++i) {
@@ -518,6 +534,25 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             auto iter = instanceSceneCache.find(key);
             RTCScene childScene = nullptr;
             if (iter == instanceSceneCache.end()) {
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+                std::vector<Primitive> childPrimitives;
+                if (const BVHAggregate *bvh = instanceBase.CastOrNullptr<BVHAggregate>())
+                    childPrimitives = bvh->Primitives();
+                else
+                    childPrimitives.push_back(instanceBase);
+                for (Primitive p : childPrimitives) {
+                    const auto *gp = p.CastOrNullptr<GeometricPrimitive>();
+                    if (!GetTriangleShape(p) || (gp && gp->GetAlphaTexture()))
+                        ErrorExit("SYCL instances currently support only unmasked triangles.");
+                }
+                auto child = std::unique_ptr<EmbreeAccelerationStructure>(
+                    new EmbreeAccelerationStructure(childPrimitives, device));
+                childScene = child->scene;
+                syclFeatureMask =
+                    RTCFeatureFlags(syclFeatureMask | child->syclFeatureMask);
+                childAccelerators[childScene] = child.get();
+                instanceAccelerators.push_back(std::move(child));
+#else
                 childScene = rtcNewScene(device);
                 if (!childScene)
                     ErrorExit("Failed to create Embree instance scene");
@@ -534,6 +569,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 rtcCommitScene(childScene);
 
                 instanceScenes.push_back(childScene);
+#endif
                 instanceSceneCache[key] = childScene;
             } else
                 childScene = iter->second;
@@ -566,6 +602,11 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         rtcCommitGeometry(rtcGeom);
         geom.geometry = rtcGeom;
         geom.geomID = rtcAttachGeometry(scene, rtcGeom);
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+        if (useSYCL && tp && tp->GetRenderFromPrimitive())
+            instanceByGeomID[geom.geomID] = childAccelerators.at(
+                instanceSceneCache.at(GetPrimitiveKey(tp->GetPrimitive())));
+#endif
         geomIDToIndex[geom.geomID] = geometries.size() - 1;
         rtcReleaseGeometry(rtcGeom);
     }
@@ -721,7 +762,14 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 if (g.geomID == RTC_INVALID_GEOMETRY_ID) continue;
                 SyclGPUHitInfo &info = gpuHitInfoTable[g.geomID];
 
-                if (g.nativeTriangle) {
+                if (auto inst = instanceByGeomID.find(g.geomID);
+                    inst != instanceByGeomID.end()) {
+                    const auto *tp = g.primitive.Cast<TransformedPrimitive>();
+                    info.type = SyclGPUHitInfo::Type::Instance;
+                    info.children = inst->second->gpuHitInfoTable;
+                    info.childCount = inst->second->gpuHitInfoTableSize;
+                    info.renderFromInstance = *tp->GetRenderFromPrimitive();
+                } else if (g.nativeTriangle) {
                     const Triangle *tri = nullptr;
                     if (const GeometricPrimitive *gp =
                             g.primitive.CastOrNullptr<GeometricPrimitive>()) {

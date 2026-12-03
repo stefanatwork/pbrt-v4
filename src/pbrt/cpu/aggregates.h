@@ -41,6 +41,7 @@ class BVHAggregate {
     Bounds3f Bounds() const;
     pstd::optional<ShapeIntersection> Intersect(const Ray &ray, Float tMax) const;
     bool IntersectP(const Ray &ray, Float tMax) const;
+    const std::vector<Primitive> &Primitives() const { return primitives; }
 
   private:
     // BVHAggregate Private Methods

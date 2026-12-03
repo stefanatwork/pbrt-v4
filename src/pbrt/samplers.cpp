@@ -32,6 +32,9 @@ std::string Sampler::ToString() const {
 HaltonSampler::HaltonSampler(int samplesPerPixel, Point2i fullRes,
                              RandomizeStrategy randomize, int seed, Allocator alloc)
     : samplesPerPixel(samplesPerPixel), randomize(randomize) {
+    int *primeTable = alloc.allocate_object<int>(PrimeTableSize);
+    std::copy(Primes, Primes + PrimeTableSize, primeTable);
+    primes = primeTable;
     if (randomize == RandomizeStrategy::PermuteDigits)
         digitPermutations = ComputeRadicalInversePermutations(seed, alloc);
     // Find radical inverse base scales and exponents that cover sampling area

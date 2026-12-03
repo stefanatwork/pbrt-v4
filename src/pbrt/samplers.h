@@ -88,8 +88,8 @@ class HaltonSampler {
 
     PBRT_CPU_GPU
     Point2f GetPixel2D() {
-        return {RadicalInverse(0, haltonIndex >> baseExponents[0]),
-                RadicalInverse(1, haltonIndex / baseScales[1])};
+        return {RadicalInverseBase(2, haltonIndex >> baseExponents[0]),
+                RadicalInverseBase(3, haltonIndex / baseScales[1])};
     }
 
     Sampler Clone(Allocator alloc);
@@ -117,21 +117,23 @@ class HaltonSampler {
 
     PBRT_CPU_GPU
     Float SampleDimension(int dimension) const {
+        unsigned int base = primes[dimension];
         if (randomize == RandomizeStrategy::None)
-            return RadicalInverse(dimension, haltonIndex);
+            return RadicalInverseBase(base, haltonIndex);
         else if (randomize == RandomizeStrategy::PermuteDigits)
-            return ScrambledRadicalInverse(dimension, haltonIndex,
-                                           (*digitPermutations)[dimension]);
+            return ScrambledRadicalInverseBase(base, haltonIndex,
+                                               (*digitPermutations)[dimension]);
         else {
             DCHECK_EQ(randomize, RandomizeStrategy::Owen);
-            return OwenScrambledRadicalInverse(dimension, haltonIndex,
-                                               MixBits(1 + (dimension << 4)));
+            return OwenScrambledRadicalInverseBase(base, haltonIndex,
+                                                   MixBits(1 + (dimension << 4)));
         }
     }
 
     // HaltonSampler Private Members
     int samplesPerPixel;
     RandomizeStrategy randomize;
+    const int *primes;
     pstd::vector<DigitPermutation> *digitPermutations = nullptr;
     static constexpr int MaxHaltonResolution = 128;
     Point2i baseScales, baseExponents;

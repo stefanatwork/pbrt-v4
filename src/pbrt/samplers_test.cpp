@@ -12,6 +12,35 @@
 
 using namespace pbrt;
 
+TEST(HaltonSampler, DimensionsAndRandomization) {
+    constexpr int seed = 7, index = 17;
+    auto permutations = ComputeRadicalInversePermutations(seed);
+    for (RandomizeStrategy strategy : {RandomizeStrategy::None,
+                                       RandomizeStrategy::PermuteDigits,
+                                       RandomizeStrategy::Owen}) {
+        HaltonSampler sampler(32, Point2i(1, 1), strategy, seed);
+        auto expected = [&](int dimension) {
+            if (strategy == RandomizeStrategy::None)
+                return RadicalInverse(dimension, index);
+            if (strategy == RandomizeStrategy::PermuteDigits)
+                return ScrambledRadicalInverse(dimension, index, (*permutations)[dimension]);
+            return OwenScrambledRadicalInverse(dimension, index,
+                                               MixBits(1 + (dimension << 4)));
+        };
+        for (int dimension : {2, 5, 37, PrimeTableSize - 2}) {
+            sampler.StartPixelSample({0, 0}, index, dimension);
+            EXPECT_EQ(Point2f(RadicalInverse(0, index), RadicalInverse(1, index)),
+                      sampler.GetPixel2D());
+            EXPECT_EQ(expected(dimension), sampler.Get1D());
+            EXPECT_EQ(expected(dimension + 1), sampler.Get1D());
+        }
+        sampler.StartPixelSample({0, 0}, index, PrimeTableSize - 1);
+        Point2f sample = sampler.Get2D();
+        EXPECT_EQ(expected(2), sample.x);
+        EXPECT_EQ(expected(3), sample.y);
+    }
+}
+
 // Make sure all samplers give the same sample values if we go back to the
 // same pixel / sample index.
 TEST(Sampler, ConsistentValues) {

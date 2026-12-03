@@ -36,9 +36,17 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, const Transform *moving
             LOG_FATAL("SYCL camera-ray kernel path currently supports only static cameras.");
         GenerateCameraRays<StratifiedSampler>(y0, movingFromCamera, sampleIndex);
         return;
+    } else if (sampler.Is<HaltonSampler>()) {
+        if (!camera.Is<PerspectiveCamera>())
+            LOG_FATAL("SYCL camera-ray kernel path currently supports only the "
+                      "\"perspective\" camera.");
+        if (camera.GetCameraTransform().RenderFromCamera().IsAnimated())
+            LOG_FATAL("SYCL camera-ray kernel path currently supports only static cameras.");
+        GenerateCameraRays<HaltonSampler>(y0, movingFromCamera, sampleIndex);
+        return;
     }
     LOG_FATAL("SYCL camera-ray kernel path currently supports only the "
-              "\"independent\" and \"stratified\" samplers.");
+              "\"independent\", \"stratified\" and \"halton\" samplers.");
 #else
     auto generateRays = [=](auto sampler) {
         using ConcreteSampler = std::remove_reference_t<decltype(*sampler)>;

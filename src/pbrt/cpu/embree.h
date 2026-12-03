@@ -35,6 +35,7 @@ struct SyclGPUHitInfo {
         NativeTriangle,     // One Embree geom per triangle (legacy single-tri path)
         UserPrimitive,      // User / curve / bilinear / quadric – CPU fallback
         NativeTriangleMesh, // One Embree geom per entire TriangleMesh (grouped path)
+        Instance,
     } type = Type::UserPrimitive;
 
     // For NativeTriangle: pointer to the shared TriangleMesh (in USM) and
@@ -55,6 +56,10 @@ struct SyclGPUHitInfo {
     const Light *areaLights = nullptr;
     const bool *hasMediumTransitions = nullptr;
     const MediumInterface *mediumInterfaces = nullptr;
+
+    const SyclGPUHitInfo *children = nullptr;
+    int childCount = 0;
+    Transform renderFromInstance;
 };
 #endif  // PBRT_BUILD_SYCL_BACKEND
 
@@ -93,6 +98,9 @@ class EmbreeAccelerationStructure {
 #endif
 
   private:
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    EmbreeAccelerationStructure(const std::vector<Primitive> &prims, RTCDevice device);
+#endif
     struct MeshGroup {
         const TriangleMesh *mesh = nullptr;
         std::vector<int> primIndices;
@@ -113,6 +121,10 @@ class EmbreeAccelerationStructure {
     std::vector<GeometryData> geometries;
     std::deque<GeometryData> instanceGeometries;
     std::vector<RTCScene> instanceScenes;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    std::vector<std::unique_ptr<EmbreeAccelerationStructure>> instanceAccelerators;
+    std::unordered_map<unsigned int, EmbreeAccelerationStructure *> instanceByGeomID;
+#endif
     std::unordered_map<unsigned int, size_t> geomIDToIndex;
     std::vector<MeshGroup> meshGroups;
     std::vector<MeshGeomEntry> meshGeomEntries;

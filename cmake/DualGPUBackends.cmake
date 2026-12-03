@@ -101,3 +101,12 @@ add_test (NAME dual-backend-invalid COMMAND pbrt_exe --gpu-backend invalid)
 set_tests_properties (dual-backend-invalid PROPERTIES WILL_FAIL TRUE)
 add_test (NAME dual-backend-missing-value COMMAND pbrt_exe --gpu-backend)
 set_tests_properties (dual-backend-missing-value PROPERTIES WILL_FAIL TRUE)
+
+option (PBRT_DUAL_TEST_SYCL_GPU "Enable SYCL GPU integration tests" OFF)
+if (PBRT_DUAL_TEST_SYCL_GPU)
+  add_test (NAME dual-backend-sycl-halton-instanced-medium
+            COMMAND pbrt_exe --gpu --gpu-backend sycl --gpu-device 0 --nthreads 8
+                    --quiet --outfile "${CMAKE_CURRENT_BINARY_DIR}/sycl-instance-medium.exr"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-instance-medium.pbrt")
+  set_tests_properties (dual-backend-sycl-halton-instanced-medium PROPERTIES TIMEOUT 900)
+endif ()

@@ -74,6 +74,65 @@ struct SYCLUserGeomContext {
     int               *userHitValid;
 };
 
+#if defined(PBRT_SYCL_KERNELS_ENABLED) && PBRT_HAVE_SYCL_HEADERS
+PBRT_CPU_GPU inline pstd::optional<SurfaceInteraction> SYCLTriangleInteraction(
+    const SyclGPUHitInfo *table, int tableSize, const RTCRayHit &hit, const Ray &ray) {
+    if (!table)
+        return {};
+    const Transform *renderFromInstance = nullptr;
+    if (hit.hit.instID[0] != RTC_INVALID_GEOMETRY_ID) {
+        unsigned int instanceID = hit.hit.instID[0];
+        if (instanceID >= unsigned(tableSize) ||
+            table[instanceID].type != SyclGPUHitInfo::Type::Instance)
+            return {};
+        const SyclGPUHitInfo &instance = table[instanceID];
+        table = instance.children;
+        tableSize = instance.childCount;
+        renderFromInstance = &instance.renderFromInstance;
+    }
+    if (!table || hit.hit.geomID >= unsigned(tableSize))
+        return {};
+    const SyclGPUHitInfo &info = table[hit.hit.geomID];
+    if (!info.triMesh)
+        return {};
+    int triIndex;
+    if (info.type == SyclGPUHitInfo::Type::NativeTriangle)
+        triIndex = info.triIndex;
+    else if (info.type == SyclGPUHitInfo::Type::NativeTriangleMesh &&
+             hit.hit.primID < unsigned(info.triMesh->nTriangles))
+        triIndex = int(hit.hit.primID);
+    else
+        return {};
+
+    Float b1 = hit.hit.u, b2 = hit.hit.v;
+    TriangleIntersection ti{1.f - b1 - b2, b1, b2, hit.ray.tfar};
+    Vector3f wo = -ray.d;
+    if (renderFromInstance)
+        wo = renderFromInstance->ApplyInverse(wo);
+    SurfaceInteraction intr =
+        Triangle::InteractionFromIntersection(info.triMesh, triIndex, ti, ray.time, wo);
+    if (info.type == SyclGPUHitInfo::Type::NativeTriangle) {
+        intr.material = info.material;
+        intr.areaLight = info.areaLight;
+        if (info.hasMediumTransition)
+            intr.mediumInterface = &info.mediumInterface;
+    } else {
+        if (info.materials)
+            intr.material = info.materials[triIndex];
+        if (info.areaLights)
+            intr.areaLight = info.areaLights[triIndex];
+        if (info.hasMediumTransitions && info.hasMediumTransitions[triIndex] &&
+            info.mediumInterfaces)
+            intr.mediumInterface = &info.mediumInterfaces[triIndex];
+    }
+    if (!intr.mediumInterface)
+        intr.medium = ray.medium;
+    if (renderFromInstance)
+        intr = (*renderFromInstance)(intr);
+    return intr;
+}
+#endif
+
 // SYCL device-callable user-geometry intersect context callback.
 // Called by Embree SYCL traversal when a ray hits a RTC_GEOMETRY_TYPE_USER
 // primitive.  Performs the shape intersection directly (bypassing the CPU-only
@@ -267,44 +326,14 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                     return;
                 }
 
-                if (gpuHitInfo && (int)rayhit.hit.geomID < gpuHitInfoSize) {
-                    const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
-                    if (hi.type == SyclGPUHitInfo::Type::NativeTriangle && hi.triMesh) {
-                        float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
-                        float b0 = 1.f - b1 - b2;
-                        TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
-                        SurfaceInteraction intr =
-                            Triangle::InteractionFromIntersection(hi.triMesh, hi.triIndex, ti,
-                                                                  r.ray.time, -r.ray.d);
-                        intr.material = hi.material;
-                        intr.areaLight = hi.areaLight;
-                        if (hi.hasMediumTransition)
-                            intr.mediumInterface = &hi.mediumInterface;
-                        EnqueueWorkAfterIntersection(
-                            r, r.ray.medium, rayhit.ray.tfar, intr, mediumSampleQueue,
-                            nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
-                            universalEvalMaterialQueue);
-                        return;
-                    } else if (hi.type == SyclGPUHitInfo::Type::NativeTriangleMesh &&
-                               hi.triMesh) {
-                        int primID = (int)rayhit.hit.primID;
-                        float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
-                        float b0 = 1.f - b1 - b2;
-                        TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
-                        SurfaceInteraction intr =
-                            Triangle::InteractionFromIntersection(hi.triMesh, primID, ti,
-                                                                  r.ray.time, -r.ray.d);
-                        if (hi.materials) intr.material = hi.materials[primID];
-                        if (hi.areaLights) intr.areaLight = hi.areaLights[primID];
-                        if (hi.hasMediumTransitions && hi.hasMediumTransitions[primID] &&
-                            hi.mediumInterfaces)
-                            intr.mediumInterface = &hi.mediumInterfaces[primID];
-                        EnqueueWorkAfterIntersection(
-                            r, r.ray.medium, rayhit.ray.tfar, intr, mediumSampleQueue,
-                            nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
-                            universalEvalMaterialQueue);
-                        return;
-                    }
+                auto triangle = SYCLTriangleInteraction(gpuHitInfo, gpuHitInfoSize,
+                                                        rayhit, r.ray);
+                if (triangle) {
+                    EnqueueWorkAfterIntersection(
+                        r, r.ray.medium, rayhit.ray.tfar, *triangle, mediumSampleQueue,
+                        nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
+                        universalEvalMaterialQueue);
+                    return;
                 }
 
                 if (hasUserGeom && userHitValid[index]) {
@@ -414,33 +443,6 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
 
             SYCLParallelForTraversal("SYCL IntersectShadowTr", nRays, featureMask, [=](int index, uint32_t feats) {
                 const ShadowRayWorkItem w = (*shadowRayQueue)[index];
-                if (!w.ray.medium) {
-                    RTCRay rtcRay;
-                    rtcRay.org_x = w.ray.o.x;
-                    rtcRay.org_y = w.ray.o.y;
-                    rtcRay.org_z = w.ray.o.z;
-                    rtcRay.dir_x = w.ray.d.x;
-                    rtcRay.dir_y = w.ray.d.y;
-                    rtcRay.dir_z = w.ray.d.z;
-                    rtcRay.tnear = ShadowEpsilon;
-                    rtcRay.tfar = w.tMax;
-                    rtcRay.mask = 0xFFFFFFFF;
-                    rtcRay.flags = 0;
-                    rtcRay.time = w.ray.time;
-                    rtcRay.id = 0;
-
-                    RTCOccludedArguments args;
-                    rtcInitOccludedArguments(&args);
-                    args.feature_mask = (RTCFeatureFlags)feats;
-                    if (hasUserGeom)
-                        args.occluded = SYCLUserGeomOccludedCallback;
-                    rtcTraversableOccluded1(traversable, &rtcRay, &args);
-
-                    bool hit = rtcRay.tfar < 0;
-                    RecordShadowRayResult(w, pixelSampleState, hit);
-                    return;
-                }
-
                 SampledWavelengths lambda = w.lambda;
                 SampledSpectrum Ld = w.Ld;
                 Ray ray = w.ray;
@@ -494,9 +496,9 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                     Point3f pHit;
 
                     if (hit) {
-                        if (!gpuHitInfo || (int)rayhit.hit.geomID >= gpuHitInfoSize ||
-                            gpuHitInfo[rayhit.hit.geomID].type !=
-                                SyclGPUHitInfo::Type::NativeTriangle) {
+                        auto triangle = SYCLTriangleInteraction(gpuHitInfo, gpuHitInfoSize,
+                                                                rayhit, ray);
+                        if (!triangle) {
                             if (hasUserGeom && userHitValid[index]) {
                                 const ShapeIntersection &si = userHits[index];
                                 hitMaterial = si.intr.material;
@@ -508,23 +510,9 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                                 break;
                             }
                         } else {
-                            const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
-                            if (!hi.triMesh) {
-                                T_ray = SampledSpectrum(0.f);
-                                break;
-                            }
-
-                            float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
-                            float b0 = 1.f - b1 - b2;
-                            TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
-                            SurfaceInteraction intr = Triangle::InteractionFromIntersection(
-                                hi.triMesh, hi.triIndex, ti, ray.time, -ray.d);
-                            intr.material = hi.material;
-                            if (hi.hasMediumTransition)
-                                intr.mediumInterface = &hi.mediumInterface;
-                            hitMaterial = intr.material;
-                            pHit = intr.p();
-                            nextRay = intr.SpawnRayTo(pLight);
+                            hitMaterial = triangle->material;
+                            pHit = triangle->p();
+                            nextRay = triangle->SpawnRayTo(pLight);
                         }
                     }
 
@@ -533,41 +521,43 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                         break;
                     }
 
-                    Float tEnd =
-                        !hit ? tMax : (Distance(ray.o, Point3f(pHit)) / Length(ray.d));
-                    SampledSpectrum T_maj = SampleT_maj(
-                        ray, tEnd, rng.Uniform<Float>(), rng, lambda,
-                        [&](Point3f p, MediumProperties mp, SampledSpectrum sigma_maj,
-                            SampledSpectrum T_maj) {
-                            SampledSpectrum sigma_n =
-                                ClampZero(sigma_maj - mp.sigma_a - mp.sigma_s);
-                            Float pr = T_maj[0] * sigma_maj[0];
-                            T_ray *= T_maj * sigma_n / pr;
-                            r_l *= T_maj * sigma_maj / pr;
-                            r_u *= T_maj * sigma_n / pr;
+                    if (ray.medium) {
+                        Float tEnd =
+                            !hit ? tMax : (Distance(ray.o, Point3f(pHit)) / Length(ray.d));
+                        SampledSpectrum T_maj = SampleT_maj(
+                            ray, tEnd, rng.Uniform<Float>(), rng, lambda,
+                            [&](Point3f p, MediumProperties mp, SampledSpectrum sigma_maj,
+                                SampledSpectrum T_maj) {
+                                SampledSpectrum sigma_n =
+                                    ClampZero(sigma_maj - mp.sigma_a - mp.sigma_s);
+                                Float pr = T_maj[0] * sigma_maj[0];
+                                T_ray *= T_maj * sigma_n / pr;
+                                r_l *= T_maj * sigma_maj / pr;
+                                r_u *= T_maj * sigma_n / pr;
 
-                            Float rrDenom = (r_l + r_u).Average();
-                            if (!(rrDenom > 0) || !IsFinite(rrDenom)) {
-                                T_ray = SampledSpectrum(0.f);
-                                return false;
-                            }
-                            SampledSpectrum Tr = T_ray / rrDenom;
-                            if (Tr.MaxComponentValue() < 0.05f) {
-                                Float q = 0.75f;
-                                if (rng.Uniform<Float>() < q)
+                                Float rrDenom = (r_l + r_u).Average();
+                                if (!(rrDenom > 0) || !IsFinite(rrDenom)) {
                                     T_ray = SampledSpectrum(0.f);
-                                else
-                                    T_ray /= 1 - q;
-                            }
-                            return bool(T_ray);
-                        });
-                    if (!(T_maj[0] > 0) || !IsFinite(T_maj[0])) {
-                        T_ray = SampledSpectrum(0.f);
-                        break;
+                                    return false;
+                                }
+                                SampledSpectrum Tr = T_ray / rrDenom;
+                                if (Tr.MaxComponentValue() < 0.05f) {
+                                    Float q = 0.75f;
+                                    if (rng.Uniform<Float>() < q)
+                                        T_ray = SampledSpectrum(0.f);
+                                    else
+                                        T_ray /= 1 - q;
+                                }
+                                return bool(T_ray);
+                            });
+                        if (!(T_maj[0] > 0) || !IsFinite(T_maj[0])) {
+                            T_ray = SampledSpectrum(0.f);
+                            break;
+                        }
+                        T_ray *= T_maj / T_maj[0];
+                        r_l *= T_maj / T_maj[0];
+                        r_u *= T_maj / T_maj[0];
                     }
-                    T_ray *= T_maj / T_maj[0];
-                    r_l *= T_maj / T_maj[0];
-                    r_u *= T_maj / T_maj[0];
 
                     if (!hit || !T_ray)
                         break;
@@ -686,9 +676,9 @@ void SyclAggregate::IntersectOneRandom(
                     if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID)
                         break;
 
-                    if (!gpuHitInfo || (int)rayhit.hit.geomID >= gpuHitInfoSize ||
-                        gpuHitInfo[rayhit.hit.geomID].type !=
-                            SyclGPUHitInfo::Type::NativeTriangle) {
+                    auto triangle = SYCLTriangleInteraction(gpuHitInfo, gpuHitInfoSize,
+                                                            rayhit, r);
+                    if (!triangle) {
                         if (hasUserGeom && userHitValid[index]) {
                             const ShapeIntersection &si = userHits[index];
                             base = si.intr;
@@ -700,23 +690,9 @@ void SyclAggregate::IntersectOneRandom(
                         break;
                     }
 
-                    const SyclGPUHitInfo &hi = gpuHitInfo[rayhit.hit.geomID];
-                    if (!hi.triMesh)
-                        break;
-
-                    float b1 = rayhit.hit.u, b2 = rayhit.hit.v;
-                    float b0 = 1.f - b1 - b2;
-                    TriangleIntersection ti{b0, b1, b2, rayhit.ray.tfar};
-                    SurfaceInteraction intr = Triangle::InteractionFromIntersection(
-                        hi.triMesh, hi.triIndex, ti, r.time, -r.d);
-                    intr.material = hi.material;
-                    intr.areaLight = hi.areaLight;
-                    if (hi.hasMediumTransition)
-                        intr.mediumInterface = &hi.mediumInterface;
-
-                    base = intr;
-                    if (intr.material == w.material)
-                        wrs.Add(SubsurfaceInteraction(intr), 1.f);
+                    base = *triangle;
+                    if (triangle->material == w.material)
+                        wrs.Add(SubsurfaceInteraction(*triangle), 1.f);
                 }
 
                 if (wrs.HasSample()) {

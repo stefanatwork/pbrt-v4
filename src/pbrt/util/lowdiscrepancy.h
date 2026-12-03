@@ -83,8 +83,7 @@ struct NoRandomizer {
 };
 
 // Low Discrepancy Inline Functions
-PBRT_CPU_GPU inline Float RadicalInverse(int baseIndex, uint64_t a) {
-    unsigned int base = Primes[baseIndex];
+PBRT_CPU_GPU inline Float RadicalInverseBase(unsigned int base, uint64_t a) {
     // We have to stop once reversedDigits is >= limit since otherwise the
     // next digit of |a| may cause reversedDigits to overflow.
     uint64_t limit = ~0ull / base - base;
@@ -101,6 +100,10 @@ PBRT_CPU_GPU inline Float RadicalInverse(int baseIndex, uint64_t a) {
     return std::min(reversedDigits * invBaseM, OneMinusEpsilon);
 }
 
+PBRT_CPU_GPU inline Float RadicalInverse(int baseIndex, uint64_t a) {
+    return RadicalInverseBase(Primes[baseIndex], a);
+}
+
 PBRT_CPU_GPU inline uint64_t InverseRadicalInverse(uint64_t inverse, int base,
                                                    int nDigits) {
     uint64_t index = 0;
@@ -112,9 +115,8 @@ PBRT_CPU_GPU inline uint64_t InverseRadicalInverse(uint64_t inverse, int base,
     return index;
 }
 
-PBRT_CPU_GPU inline Float ScrambledRadicalInverse(int baseIndex, uint64_t a,
-                                                  const DigitPermutation &perm) {
-    unsigned int base = Primes[baseIndex];
+PBRT_CPU_GPU inline Float ScrambledRadicalInverseBase(unsigned int base, uint64_t a,
+                                                      const DigitPermutation &perm) {
     // We have to stop once reversedDigits is >= limit since otherwise the
     // next digit of |a| may cause reversedDigits to overflow.
     uint64_t limit = ~0ull / base - base;
@@ -133,9 +135,13 @@ PBRT_CPU_GPU inline Float ScrambledRadicalInverse(int baseIndex, uint64_t a,
     return std::min(invBaseM * reversedDigits, OneMinusEpsilon);
 }
 
-PBRT_CPU_GPU inline Float OwenScrambledRadicalInverse(int baseIndex, uint64_t a,
-                                                      uint32_t hash) {
-    unsigned int base = Primes[baseIndex];
+PBRT_CPU_GPU inline Float ScrambledRadicalInverse(int baseIndex, uint64_t a,
+                                                  const DigitPermutation &perm) {
+    return ScrambledRadicalInverseBase(Primes[baseIndex], a, perm);
+}
+
+PBRT_CPU_GPU inline Float OwenScrambledRadicalInverseBase(unsigned int base, uint64_t a,
+                                                          uint32_t hash) {
     // We have to stop once reversedDigits is >= limit since otherwise the
     // next digit of |a| may cause reversedDigits to overflow.
     uint64_t limit = ~0ull / base - base;
@@ -154,6 +160,11 @@ PBRT_CPU_GPU inline Float OwenScrambledRadicalInverse(int baseIndex, uint64_t a,
         a = next;
     }
     return std::min(invBaseM * reversedDigits, OneMinusEpsilon);
+}
+
+PBRT_CPU_GPU inline Float OwenScrambledRadicalInverse(int baseIndex, uint64_t a,
+                                                      uint32_t hash) {
+    return OwenScrambledRadicalInverseBase(Primes[baseIndex], a, hash);
 }
 
 PBRT_CPU_GPU inline uint32_t MultiplyGenerator(pstd::span<const uint32_t> C, uint32_t a) {

@@ -1,0 +1,18 @@
+Film "rgb" "bool savefp16" [false] "integer xresolution" [16] "integer yresolution" [16]
+Sampler "halton" "integer pixelsamples" [4]
+Integrator "volpath" "integer maxdepth" [3]
+LookAt 0 0 -4  0 0 0  0 1 0
+Camera "perspective" "float fov" [35]
+WorldBegin
+MakeNamedMedium "fog" "string type" ["homogeneous"] "rgb sigma_a" [0.2 0.1 0.05] "rgb sigma_s" [0 0 0]
+LightSource "point" "point3 from" [-2 2 -3] "rgb I" [20 20 20]
+ObjectBegin "boundary"
+MediumInterface "fog" ""
+Material "interface"
+Shape "trianglemesh" "integer indices" [0 2 1 0 3 2 4 5 6 4 6 7 0 1 5 0 5 4 1 2 6 1 6 5 2 3 7 2 7 6 3 0 4 3 4 7] "point3 P" [-2 -2 -1  2 -2 -1  2 2 -1  -2 2 -1  -2 -2 1  2 -2 1  2 2 1  -2 2 1]
+ObjectEnd
+Translate 0.1 0 0
+ObjectInstance "boundary"
+Identity
+Material "diffuse" "rgb reflectance" [0.5 0.5 0.5]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-2 -2 0  2 -2 0  2 2 0  -2 2 0]
