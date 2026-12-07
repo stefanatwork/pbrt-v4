@@ -109,4 +109,11 @@ if (PBRT_DUAL_TEST_SYCL_GPU)
                     --quiet --outfile "${CMAKE_CURRENT_BINARY_DIR}/sycl-instance-medium.exr"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-instance-medium.pbrt")
   set_tests_properties (dual-backend-sycl-halton-instanced-medium PROPERTIES TIMEOUT 900)
+  add_test (NAME dual-backend-sycl-repeatability
+            COMMAND "${CMAKE_COMMAND}"
+                    "-DPBRT=$<TARGET_FILE:pbrt_exe>"
+                    "-DSCENE=${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-repeatability.pbrt"
+                    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-repeatability.cmake")
+  set_tests_properties (dual-backend-sycl-repeatability PROPERTIES TIMEOUT 1800 RUN_SERIAL TRUE)
 endif ()

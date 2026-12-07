@@ -81,12 +81,28 @@ PBRT_CPU_GPU inline Point3f OffsetRayOrigin(Point3fi pi, Normal3f n, Vector3f w)
     Point3f po = Point3f(pi) + offset;
 
     // Round offset point _po_ away from _p_
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    // Indexed component writes have caused cross-component corruption on SYCL GPUs.
+    if (offset.x > 0)
+        po.x = NextFloatUp(po.x);
+    else if (offset.x < 0)
+        po.x = NextFloatDown(po.x);
+    if (offset.y > 0)
+        po.y = NextFloatUp(po.y);
+    else if (offset.y < 0)
+        po.y = NextFloatDown(po.y);
+    if (offset.z > 0)
+        po.z = NextFloatUp(po.z);
+    else if (offset.z < 0)
+        po.z = NextFloatDown(po.z);
+#else
     for (int i = 0; i < 3; ++i) {
         if (offset[i] > 0)
             po[i] = NextFloatUp(po[i]);
         else if (offset[i] < 0)
             po[i] = NextFloatDown(po[i]);
     }
+#endif
 
     return po;
 }
