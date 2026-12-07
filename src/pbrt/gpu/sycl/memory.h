@@ -16,6 +16,12 @@ namespace pbrt {
 
 class SYCLTrackedMemoryResource : public pstd::pmr::memory_resource {
   public:
+    // Shared USM is used by default so that GPU kernels access device-resident
+    // memory; PBRT_SYCL_USM_KIND=host selects host-pinned USM instead (accessed
+    // over PCIe, much slower). hostPinned forces host USM for data that the CPU
+    // reads frequently while rendering.
+    explicit SYCLTrackedMemoryResource(bool hostPinned = false) : hostPinned(hostPinned) {}
+
     void *do_allocate(size_t size, size_t alignment);
     void do_deallocate(void *p, size_t bytes, size_t alignment);
 
@@ -25,13 +31,20 @@ class SYCLTrackedMemoryResource : public pstd::pmr::memory_resource {
 
     size_t BytesAllocated() const { return bytesAllocated; }
 
+    // Migrates all shared allocations to GPU memory before rendering.
+    void PrefetchToGPU() const;
+
     static SYCLTrackedMemoryResource singleton;
+    static SYCLTrackedMemoryResource hostPinnedSingleton;
 
   private:
     struct AllocationInfo {
         size_t size = 0;
         bool syclUSM = false;
+        bool shared = false;
     };
+
+    bool hostPinned = false;
 
     mutable std::mutex mutex;
     std::atomic<size_t> bytesAllocated{};

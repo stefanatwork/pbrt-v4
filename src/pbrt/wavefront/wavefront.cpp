@@ -34,12 +34,11 @@ void RenderWavefront(BasicScene &scene) {
             // and queue are ready for both Embree SYCL device creation and USM allocs.
             if (!SYCLIsInitialized())
                 SYCLInit();
-            // Allocate the WavefrontPathIntegrator in SYCL malloc_host USM memory
-            // so that both the CPU and GPU can access it (and its SOA member structs).
-            // Using regular 'new' would place it in CPU-only heap, which GPU kernels
-            // cannot dereference when reading psState or other member pointers.
-            // malloc_host pins memory on the CPU; GPU accesses it over PCIe.
-            Allocator syclAlloc(&SYCLTrackedMemoryResource::singleton);
+            // Allocate the WavefrontPathIntegrator itself in host-pinned USM so
+            // GPU kernels can dereference it while the CPU reads its members
+            // between launches without migrating the page back and forth. The
+            // bulk data it points to lives in shared USM.
+            Allocator syclAlloc(&SYCLTrackedMemoryResource::hostPinnedSingleton);
             integrator = syclAlloc.new_object<WavefrontPathIntegrator>(memoryResource, scene);
 #else
             LOG_FATAL("SYCL backend requested but this build does not include SYCL.");

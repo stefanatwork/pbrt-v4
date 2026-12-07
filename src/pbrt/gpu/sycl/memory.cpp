@@ -8,6 +8,7 @@
 #include <pbrt/util/log.h>
 
 #include <cstdlib>
+#include <string>
 #if defined(PBRT_IS_WINDOWS)
 #include <malloc.h>
 #endif
@@ -21,16 +22,18 @@ void *SYCLTrackedMemoryResource::do_allocate(size_t size, size_t alignment) {
         alignment = sizeof(void *);
 
     void *ptr = nullptr;
-    bool usedSYCLUSM = false;
+    bool usedSYCLUSM = false, isShared = false;
 #if PBRT_HAVE_SYCL_HEADERS
     if (SYCLIsInitialized()) {
-        // Use malloc_host (CPU-pinned) instead of malloc_shared to avoid Intel Arc dGPU
-        // page migration issues: on discrete GPUs, aligned_alloc_shared pages get migrated
-        // to GPU VRAM when any kernel runs, making CPU access fail until demand-paged back
-        // (which the current Intel driver does not implement reliably). malloc_host pins
-        // memory on the CPU side; GPU kernels access it over PCIe. This is slower for
-        // GPU-heavy kernels but correct for code that alternates CPU/GPU access.
-        ptr = pbrt_sycl::aligned_alloc_host(alignment, size, GetSYCLQueue());
+        // Host-pinned USM is read by the GPU over PCIe (~10 GB/s on Arc B580 vs.
+        // ~450 GB/s for device-resident memory), so shared USM is the default.
+        static const bool forceHost = [] {
+            const char *kind = getenv("PBRT_SYCL_USM_KIND");
+            return kind && std::string(kind) == "host";
+        }();
+        isShared = !hostPinned && !forceHost;
+        ptr = isShared ? pbrt_sycl::aligned_alloc_shared(alignment, size, GetSYCLQueue())
+                       : pbrt_sycl::aligned_alloc_host(alignment, size, GetSYCLQueue());
         usedSYCLUSM = (ptr != nullptr);
     }
 #endif
@@ -53,7 +56,7 @@ void *SYCLTrackedMemoryResource::do_allocate(size_t size, size_t alignment) {
     }
 
     std::lock_guard<std::mutex> lock(mutex);
-    allocations[ptr] = AllocationInfo{size, usedSYCLUSM};
+    allocations[ptr] = AllocationInfo{size, usedSYCLUSM, usedSYCLUSM && isShared};
     bytesAllocated += size;
     return ptr;
 }
@@ -89,6 +92,24 @@ void SYCLTrackedMemoryResource::do_deallocate(void *p, size_t size, size_t align
 #endif
 }
 
+void SYCLTrackedMemoryResource::PrefetchToGPU() const {
+#if PBRT_HAVE_SYCL_HEADERS
+    if (!SYCLIsInitialized())
+        return;
+    pbrt_sycl::queue &queue = GetSYCLQueue();
+    std::lock_guard<std::mutex> lock(mutex);
+    size_t bytes = 0;
+    for (const auto &iter : allocations)
+        if (iter.second.shared) {
+            queue.prefetch(iter.first, iter.second.size);
+            bytes += iter.second.size;
+        }
+    queue.wait_and_throw();
+    LOG_VERBOSE("Prefetched %d bytes of SYCL shared allocations to GPU", bytes);
+#endif
+}
+
 SYCLTrackedMemoryResource SYCLTrackedMemoryResource::singleton;
+SYCLTrackedMemoryResource SYCLTrackedMemoryResource::hostPinnedSingleton(true);
 
 }  // namespace pbrt

@@ -14,6 +14,7 @@
 #endif  // PBRT_BUILD_GPU_RENDERER
 #ifdef PBRT_BUILD_SYCL_BACKEND
 #include <pbrt/gpu/sycl/aggregate.h>
+#include <pbrt/gpu/sycl/memory.h>
 #endif
 #include <pbrt/lights.h>
 #include <pbrt/lightsamplers.h>
@@ -365,6 +366,10 @@ Float WavefrontPathIntegrator::Render() {
     if (UsingOptiXGPUBackend())
         PrefetchGPUAllocations();
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        SYCLTrackedMemoryResource::singleton.PrefetchToGPU();
+#endif
 
     // Launch thread to copy image for display server, if enabled
     if (!Options->displayServer.empty())
