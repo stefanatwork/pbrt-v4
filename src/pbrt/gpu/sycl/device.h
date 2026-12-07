@@ -18,6 +18,7 @@
 #define PBRT_HAVE_SYCL_HEADERS 1
 #define PBRT_SYCL_NS sycl
 #include <sycl/sycl.hpp>
+#include <sycl/ext/intel/experimental/grf_size_properties.hpp>
 #elif __has_include(<CL/sycl.hpp>)
 #define PBRT_HAVE_SYCL_HEADERS 1
 #define PBRT_SYCL_NS cl::sycl
@@ -51,7 +52,21 @@ void SYCLRecordKernelTime(const char *description, double seconds);
 pbrt_sycl::queue &GetSYCLQueue();
 #endif
 
-template <typename F>
+#if PBRT_HAVE_SYCL_HEADERS && defined(PBRT_SYCL_KERNELS_ENABLED)
+// Kernel launch properties selecting the register file size. Large GRF (256
+// registers/thread) avoids spills in the big traversal and material kernels at
+// the cost of occupancy; small kernels are faster with the default.
+template <bool LargeGRF>
+inline auto SYCLKernelProperties() {
+    namespace syclexp = pbrt_sycl::ext::oneapi::experimental;
+    if constexpr (LargeGRF)
+        return syclexp::properties{pbrt_sycl::ext::intel::experimental::grf_size<256>};
+    else
+        return syclexp::empty_properties_t{};
+}
+#endif
+
+template <bool LargeGRF = false, typename F>
 inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
     (void)description;
 #if PBRT_HAVE_SYCL_HEADERS && defined(PBRT_SYCL_KERNELS_ENABLED)
@@ -65,10 +80,11 @@ inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
     const bool statsEnabled = SYCLKernelStatsEnabled();
     const auto start = std::chrono::steady_clock::now();
     try {
-        queue.parallel_for(pbrt_sycl::range<1>(nItems), [=](pbrt_sycl::id<1> index) {
-            auto f = kernelFunc;
-            f(int(index[0]));
-        });
+        queue.parallel_for(pbrt_sycl::range<1>(nItems), SYCLKernelProperties<LargeGRF>(),
+                           [=](pbrt_sycl::id<1> index) {
+                               auto f = kernelFunc;
+                               f(int(index[0]));
+                           });
         queue.wait_and_throw();
         if (statsEnabled)
             SYCLRecordKernelTime(
@@ -99,6 +115,7 @@ inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
 static const pbrt_sycl::specialization_id<uint32_t> syclEmbreeFeatureMask;
 #endif
 
+// Traversal kernels always use large GRF.
 // Like SYCLParallelFor but sets args.feature_mask via a SYCL specialization
 // constant so the JIT can generate optimised hardware RT traversal paths.
 // The callable receives (int index, uint32_t featureMask).
@@ -124,6 +141,7 @@ inline void SYCLParallelForTraversal(const char *description, int nItems,
             cgh.parallel_for(
                 pbrt_sycl::nd_range<1>(pbrt_sycl::range<1>(nGlobal),
                                        pbrt_sycl::range<1>(wgSize)),
+                SYCLKernelProperties<true>(),
                 [=](pbrt_sycl::nd_item<1> item, pbrt_sycl::kernel_handler kh) {
                     int index = int(item.get_global_id(0));
                     if (index >= nItems) return;

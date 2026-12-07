@@ -341,7 +341,7 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
 #ifdef PBRT_BUILD_GPU_RENDERER
         BackendGPUParallelFor(desc.c_str(), maxQueueSize, evalOne);
 #elif defined(PBRT_BUILD_SYCL_BACKEND)
-        SYCLParallelFor(desc.c_str(), queue->Size(), [=](int index) mutable {
+        SYCLParallelFor<true>(desc.c_str(), queue->Size(), [=](int index) mutable {
             evalOne(index);
         });
 #else
