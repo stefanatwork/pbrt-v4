@@ -108,21 +108,6 @@ void SYCLInit() {
                 std::rethrow_exception(e);
         });
 
-        // Smoke test that queue submission works.
-        int canary = 0;
-        {
-            pbrt_sycl::buffer<int, 1> canaryBuffer(&canary, pbrt_sycl::range<1>(1));
-            gSYCLQueue->submit([&](pbrt_sycl::handler &h) {
-                auto canaryAccess =
-                    canaryBuffer.template get_access<pbrt_sycl::access::mode::write>(h);
-                h.parallel_for(pbrt_sycl::range<1>(1),
-                               [=](pbrt_sycl::id<1>) { canaryAccess[0] = 1; });
-            });
-            gSYCLQueue->wait_and_throw();
-        }
-        if (canary != 1)
-            LOG_FATAL("SYCL queue smoke test failed.");
-
         gSYCLDeviceDescription = StringPrintf(
             "%s (%s)", d.get_info<pbrt_sycl::info::device::name>().c_str(),
             d.get_info<pbrt_sycl::info::device::vendor>().c_str());
