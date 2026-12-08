@@ -116,4 +116,13 @@ if (PBRT_DUAL_TEST_SYCL_GPU)
                     "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-repeatability.cmake")
   set_tests_properties (dual-backend-sycl-repeatability PROPERTIES TIMEOUT 1800 RUN_SERIAL TRUE)
+  find_program (PBRT_SYCL_TEST_PYTHON NAMES python3)
+  if (NOT PBRT_SYCL_TEST_PYTHON)
+    message (FATAL_ERROR "Python 3 is required for the SYCL camera tests.")
+  endif ()
+  add_test (NAME dual-backend-sycl-cameras
+            COMMAND "${PBRT_SYCL_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-cameras.py"
+                    "$<TARGET_FILE:pbrt_exe>" "${CMAKE_CURRENT_SOURCE_DIR}"
+                    "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties (dual-backend-sycl-cameras PROPERTIES TIMEOUT 3600 RUN_SERIAL TRUE)
 endif ()

@@ -1,0 +1,4 @@
+# curvature radius, thickness, index of refraction, aperture diameter (mm)
+50 5 1.5 40
+0 1 1.5 20
+-50 40 1 40

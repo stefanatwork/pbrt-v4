@@ -401,6 +401,8 @@ class PerspectiveCamera : public ProjectiveCamera {
             ray.o = Point3f(pLens.x, pLens.y, 0);
             ray.d = Normalize(pFocus - ray.o);
         }
+        if (cameraTransform.RenderFromCamera().IsAnimated())
+            return CameraRay{RenderFromCamera(ray)};
         Float time = ray.time;
         const Transform &renderFromCamera = cameraTransform.RenderFromCamera().startTransform;
         Point3f o = renderFromCamera(ray.o);
