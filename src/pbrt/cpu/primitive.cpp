@@ -52,7 +52,7 @@ bool GeometricPrimitive::PassesAlphaTest(const ShapeIntersection &si, const Ray 
     if (!alpha)
         return true;
     if (Float a = alpha.Evaluate(si.intr); a < 1) {
-        Float u = (a <= 0) ? 1.f : HashFloat(r.o, r.d);
+        Float u = (a <= 0) ? 1.f : HashFloat(r.o, r.d, si.tHit);
         if (u > a)
             return false;
     }

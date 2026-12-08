@@ -164,6 +164,34 @@ TEST(EmbreeAlpha, GroupedTriangles) {
     }
 }
 
+TEST(EmbreeAlpha, FractionalLayersUseDifferentSamples) {
+    Transform identity;
+    TriangleMesh mesh(identity, false, {0, 1, 2, 3, 4, 5},
+                      {{-2, -2, 1}, {2, -2, 1}, {0, 2, 1},
+                       {-2, -2, 2}, {2, -2, 2}, {0, 2, 2}},
+                      {}, {}, {}, {}, Allocator());
+    auto triangles = Triangle::CreateTriangles(&mesh, Allocator());
+    MediumInterface medium;
+    FloatConstantTexture fractional(.5f);
+    GeometricPrimitive front(triangles[0], nullptr, nullptr, medium, &fractional);
+    GeometricPrimitive back(triangles[1], nullptr, nullptr, medium, &fractional);
+    std::vector<Primitive> prims = {Primitive(&front), Primitive(&back)};
+    BVHAggregate bvh(prims);
+    EmbreeAggregate embree(prims);
+    int rearHits = 0;
+    for (int i = 0; i < 100; ++i) {
+        Ray ray(Point3f(-.5f + .01f * i, 0, 0), Vector3f(0, 0, 1));
+        auto expected = bvh.Intersect(ray, 3);
+        auto actual = embree.Intersect(ray, 3);
+        ASSERT_EQ(actual.has_value(), expected.has_value());
+        if (expected) {
+            EXPECT_NEAR(actual->tHit, expected->tHit, 1e-5f);
+            rearHits += expected->tHit > 1.5f;
+        }
+    }
+    EXPECT_GT(rearHits, 0);
+}
+
 TEST(EmbreeAlpha, CoincidentAndInstancedTriangles) {
     Transform identity;
     TriangleMesh mesh(identity, false, {0, 1, 2},

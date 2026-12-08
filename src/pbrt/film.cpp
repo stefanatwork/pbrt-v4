@@ -511,7 +511,7 @@ PBRT_CPU_GPU void RGBFilm::AddSplat(Point2f p, SampledSpectrum L, const SampledW
     RGB rgb = sensor->ToSensorRGB(L, lambda);
 
     // Optionally clamp sensor RGB value
-    Float m = std::max({rgb.r, rgb.g, rgb.b});
+    Float m = std::max(rgb.r, std::max(rgb.g, rgb.b));
     if (m > maxComponentValue)
         rgb *= maxComponentValue / m;
 
@@ -549,7 +549,7 @@ Image RGBFilm::GetImage(ImageMetadata *metadata, Float splatScale) {
     ParallelFor2D(pixelBounds, [&](Point2i p) {
         RGB rgb = GetPixelRGB(p, splatScale);
 
-        if (writeFP16 && std::max({rgb.r, rgb.g, rgb.b}) > 65504) {
+        if (writeFP16 && std::max(rgb.r, std::max(rgb.g, rgb.b)) > 65504) {
             if (rgb.r > 65504)
                 rgb.r = 65504;
             if (rgb.g > 65504)
@@ -599,7 +599,7 @@ GBufferFilm::AddSample(Point2i pFilm, SampledSpectrum L,
                        const SampledWavelengths &lambda,
                        const VisibleSurface *visibleSurface, Float weight) {
     RGB rgb = sensor->ToSensorRGB(L, lambda);
-    Float m = std::max({rgb.r, rgb.g, rgb.b});
+    Float m = std::max(rgb.r, std::max(rgb.g, rgb.b));
     if (m > maxComponentValue)
         rgb *= maxComponentValue / m;
 
@@ -671,7 +671,7 @@ PBRT_CPU_GPU void GBufferFilm::AddSplat(Point2f p, SampledSpectrum v,
     // NOTE: same code as RGBFilm::AddSplat()...
     CHECK(!v.HasNaNs());
     RGB rgb = sensor->ToSensorRGB(v, lambda);
-    Float m = std::max({rgb.r, rgb.g, rgb.b});
+    Float m = std::max(rgb.r, std::max(rgb.g, rgb.b));
     if (m > maxComponentValue)
         rgb *= maxComponentValue / m;
 
@@ -768,7 +768,7 @@ Image GBufferFilm::GetImage(ImageMetadata *metadata, Float splatScale) {
 
         rgb = outputRGBFromSensorRGB * rgb;
 
-        if (writeFP16 && std::max({rgb.r, rgb.g, rgb.b}) > 65504) {
+        if (writeFP16 && std::max(rgb.r, std::max(rgb.g, rgb.b)) > 65504) {
             if (rgb.r > 65504)
                 rgb.r = 65504;
             if (rgb.g > 65504)
@@ -927,7 +927,7 @@ PBRT_CPU_GPU void SpectralFilm::AddSplat(Point2f p, SampledSpectrum L,
     RGB rgb = sensor->ToSensorRGB(L, lambda);
 
     // Optionally clamp sensor RGB value
-    Float m = std::max({rgb.r, rgb.g, rgb.b});
+    Float m = std::max(rgb.r, std::max(rgb.g, rgb.b));
     if (m > maxComponentValue)
         rgb *= maxComponentValue / m;
 
@@ -1009,14 +1009,16 @@ Image SpectralFilm::GetImage(ImageMetadata *metadata, Float splatScale) {
         // Set spectral channels. Hardcoded assuming that they come
         // immediately after RGB, as is currently specified above.
         for (int i = 0; i < nBuckets; ++i) {
-            Float c = 0;
-            if (pixel.weightSums[i] > 0) {
-                c = pixel.bucketSums[i] / pixel.weightSums[i] +
-                    splatScale * pixel.bucketSplats[i] / filterIntegral;
-                if (writeFP16 && c > 65504) {
-                    c = 65504;
-                    ++nClamped;
-                }
+            // Splat term in the same units as the sample mean (sum(L/pdf)/N per
+            // splat integrates L over the bucket; AddSample stores mean L * CIE_Y_integral),
+            // and kept even when the bucket received no camera samples (lightpath).
+            Float c = splatScale * pixel.bucketSplats[i] * CIE_Y_integral * nBuckets /
+                      ((lambdaMax - lambdaMin) * filterIntegral);
+            if (pixel.weightSums[i] > 0)
+                c += pixel.bucketSums[i] / pixel.weightSums[i];
+            if (writeFP16 && c > 65504) {
+                c = 65504;
+                ++nClamped;
             }
             image.SetChannel(pOffset, 3 + i, c);
         }
