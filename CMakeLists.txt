@@ -960,6 +960,7 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/util/scattering.cpp
     src/pbrt/util/noise.cpp
     src/pbrt/util/math.cpp
+    src/pbrt/util/mipmap.cpp
     src/pbrt/util/transform.cpp
     src/pbrt/util/primes.cpp
     src/pbrt/util/sobolmatrices.cpp
@@ -992,6 +993,7 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/util/scattering.cpp
     src/pbrt/util/noise.cpp
     src/pbrt/util/math.cpp
+    src/pbrt/util/mipmap.cpp
     src/pbrt/util/transform.cpp
     src/pbrt/shapes.cpp
     src/pbrt/lights.cpp

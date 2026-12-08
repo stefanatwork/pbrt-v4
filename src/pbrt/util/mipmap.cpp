@@ -57,7 +57,7 @@ std::string MIPMapFilterOptions::ToString() const {
 */
 // MIPMap EWA Lookup Table Definition
 static constexpr int MIPFilterLUTSize = 128;
-static PBRT_CONST Float MIPFilterLUT[MIPFilterLUTSize] = {
+static constexpr Float MIPFilterLUT[MIPFilterLUTSize] = {
     // MIPMap EWA Lookup Table Values
     0.864664733f,
     0.849040031f,
@@ -193,26 +193,26 @@ static PBRT_CONST Float MIPFilterLUT[MIPFilterLUTSize] = {
 // MIPMap Method Definitions
 MIPMap::MIPMap(Image image, const RGBColorSpace *colorSpace, WrapMode wrapMode,
                Allocator alloc, const MIPMapFilterOptions &options)
-    : colorSpace(colorSpace), wrapMode(wrapMode), options(options) {
+    : pyramid(alloc), colorSpace(colorSpace), wrapMode(wrapMode), options(options) {
     CHECK(colorSpace);
     pyramid = Image::GeneratePyramid(std::move(image), wrapMode, alloc);
     if (Options->disableImageTextures) {
-        Image top = pyramid.back();
+        Image top = std::move(pyramid.back());
         pyramid.clear();
-        pyramid.push_back(top);
+        pyramid.push_back(std::move(top));
     }
     std::for_each(pyramid.begin(), pyramid.end(),
                   [](const Image &im) { imageMapBytes += im.BytesUsed(); });
 }
 
 template <>
-Float MIPMap::Texel(int level, Point2i st) const {
+PBRT_CPU_GPU Float MIPMap::Texel(int level, Point2i st) const {
     DCHECK(level >= 0 && level < pyramid.size());
     return pyramid[level].GetChannel(st, 0, wrapMode);
 }
 
 template <>
-RGB MIPMap::Texel(int level, Point2i st) const {
+PBRT_CPU_GPU RGB MIPMap::Texel(int level, Point2i st) const {
     DCHECK(level >= 0 && level < pyramid.size());
     if (int nc = pyramid[level].NChannels(); nc == 3 || nc == 4)
         return RGB(pyramid[level].GetChannel(st, 0, wrapMode),
@@ -226,7 +226,7 @@ RGB MIPMap::Texel(int level, Point2i st) const {
 }
 
 template <typename T>
-T MIPMap::Filter(Point2f st, Vector2f dst0, Vector2f dst1) const {
+PBRT_CPU_GPU T MIPMap::Filter(Point2f st, Vector2f dst0, Vector2f dst1) const {
     if (options.filter != FilterFunction::EWA) {
         // Handle non-EWA MIP Map filter
         Float width = 2 * std::max(std::max(std::abs(dst0[0]), std::abs(dst0[1])),
@@ -284,7 +284,7 @@ T MIPMap::Filter(Point2f st, Vector2f dst0, Vector2f dst1) const {
 }
 
 template <>
-RGB MIPMap::Bilerp(int level, Point2f st) const {
+PBRT_CPU_GPU RGB MIPMap::Bilerp(int level, Point2f st) const {
     DCHECK(level >= 0 && level < pyramid.size());
     if (int nc = pyramid[level].NChannels(); nc == 3 || nc == 4)
         return RGB(pyramid[level].BilerpChannel(st, 0, wrapMode),
@@ -298,7 +298,7 @@ RGB MIPMap::Bilerp(int level, Point2f st) const {
 }
 
 template <typename T>
-T MIPMap::EWA(int level, Point2f st, Vector2f dst0, Vector2f dst1) const {
+PBRT_CPU_GPU T MIPMap::EWA(int level, Point2f st, Vector2f dst0, Vector2f dst1) const {
     if (level >= Levels())
         return Texel<T>(Levels() - 1, {0, 0});
     // Convert EWA coordinates to appropriate scale for level
@@ -383,28 +383,31 @@ MIPMap *MIPMap::CreateFromFile(const std::string &filename,
 }
 
 template <typename T>
-T MIPMap::Texel(int level, Point2i st) const {
+PBRT_CPU_GPU T MIPMap::Texel(int level, Point2i st) const {
     T::unimplemented_function;
 }
 
 template <typename T>
-T MIPMap::Bilerp(int level, Point2f st) const {
+PBRT_CPU_GPU T MIPMap::Bilerp(int level, Point2f st) const {
     T::unimplemented_function;
 }
 
 template <>
-Float MIPMap::Bilerp(int level, Point2f st) const {
+PBRT_CPU_GPU Float MIPMap::Bilerp(int level, Point2f st) const {
     CHECK(level >= 0 && level < pyramid.size());
     switch (pyramid[level].NChannels()) {
     case 1:
         return pyramid[level].BilerpChannel(st, 0, wrapMode);
     case 3:
-        return pyramid[level].Bilerp(st, wrapMode).Average();
+        return (pyramid[level].BilerpChannel(st, 0, wrapMode) +
+                pyramid[level].BilerpChannel(st, 1, wrapMode) +
+                pyramid[level].BilerpChannel(st, 2, wrapMode)) / 3;
     case 4:
         // Return alpha
         return pyramid[level].BilerpChannel(st, 3, wrapMode);
     default:
         LOG_FATAL("Unexpected number of image channels: %d", pyramid[level].NChannels());
+        return 0;
     }
 }
 

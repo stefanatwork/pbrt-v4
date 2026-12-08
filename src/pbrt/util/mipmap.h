@@ -56,25 +56,29 @@ class MIPMap {
                                   ColorEncoding encoding, Allocator alloc);
 
     template <typename T>
+    PBRT_CPU_GPU PBRT_SYCL_DEVICE_FUNCTION
     T Filter(Point2f st, Vector2f dstdx, Vector2f dstdy) const;
 
     std::string ToString() const;
 
-    Point2i LevelResolution(int level) const {
+    PBRT_CPU_GPU Point2i LevelResolution(int level) const {
         CHECK(level >= 0 && level < pyramid.size());
         return pyramid[level].Resolution();
     }
-    int Levels() const { return int(pyramid.size()); }
-    const RGBColorSpace *GetRGBColorSpace() const { return colorSpace; }
+    PBRT_CPU_GPU int Levels() const { return int(pyramid.size()); }
+    PBRT_CPU_GPU const RGBColorSpace *GetRGBColorSpace() const { return colorSpace; }
     const Image &GetLevel(int level) const { return pyramid[level]; }
 
   private:
     // MIPMap Private Methods
     template <typename T>
+    PBRT_CPU_GPU
     T Texel(int level, Point2i st) const;
     template <typename T>
+    PBRT_CPU_GPU
     T Bilerp(int level, Point2f st) const;
     template <typename T>
+    PBRT_CPU_GPU
     T EWA(int level, Point2f st, Vector2f dst0, Vector2f dst1) const;
 
     // MIPMap Private Members

@@ -539,7 +539,11 @@ extern PBRT_CONST Float SRGBToLinearLUT[256];
 
 PBRT_CPU_GPU
 inline Float SRGB8ToLinear(uint8_t value) {
+#ifdef __SYCL_DEVICE_ONLY__
+    return SRGBToLinear(value / 255.f);
+#else
     return SRGBToLinearLUT[value];
+#endif
 }
 
 // White Balance Definitions

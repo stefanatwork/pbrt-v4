@@ -367,8 +367,8 @@ std::string FBmTexture::ToString() const {
 // SpectrumImageTexture Method Definitions
 PBRT_CPU_GPU SampledSpectrum SpectrumImageTexture::Evaluate(TextureEvalContext ctx,
                                                SampledWavelengths lambda) const {
-#if defined(PBRT_IS_GPU_CODE) || defined(PBRT_SYCL_KERNELS_ENABLED)
-    assert(!"Should not be called in GPU/SYCL code");
+#if defined(PBRT_IS_GPU_CODE)
+    assert(!"Should not be called in GPU code");
     return SampledSpectrum(0);
 #else
     // Apply texture mapping and flip $t$ coordinate for image texture lookup
