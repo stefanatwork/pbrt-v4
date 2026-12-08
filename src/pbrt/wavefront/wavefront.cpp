@@ -101,6 +101,10 @@ void RenderWavefront(BasicScene &scene) {
     metadata.renderTimeSeconds = seconds;
     metadata.samplesPerPixel = integrator->sampler.SamplesPerPixel();
     integrator->film.WriteImage(metadata);
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+        delete integrator->aggregate;
+        integrator->aggregate = nullptr;
+    }
 }
 
 }  // namespace pbrt

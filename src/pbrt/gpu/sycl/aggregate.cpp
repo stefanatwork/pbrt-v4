@@ -249,7 +249,14 @@ SyclAggregate::SyclAggregate(
     LOG_VERBOSE("SYCL wavefront backend selected (aggregate kernels mirrored from CPU path)");
 }
 
-SyclAggregate::~SyclAggregate() = default;
+SyclAggregate::~SyclAggregate() {
+#if defined(PBRT_SYCL_KERNELS_ENABLED) && PBRT_HAVE_SYCL_HEADERS
+    if (closestUserHits)
+        pbrt_sycl::free(closestUserHits, GetSYCLQueue());
+    if (closestUserHitValid)
+        pbrt_sycl::free(closestUserHitValid, GetSYCLQueue());
+#endif
+}
 
 void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                                      EscapedRayQueue *escapedRayQueue,
@@ -275,12 +282,26 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
 
             ShapeIntersection *userHits = nullptr;
             int *userHitValid = nullptr;
+            std::unique_lock<std::mutex> bufferLock(closestHitBufferMutex, std::defer_lock);
             if (hasUserGeom) {
-                userHits = pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
-                userHitValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
+                bufferLock.lock();
+                if (nRays > closestUserHitCapacity) {
+                    ShapeIntersection *newHits =
+                        pbrt_sycl::malloc_shared<ShapeIntersection>(nRays, queue);
+                    int *newValid = pbrt_sycl::malloc_shared<int>(nRays, queue);
+                    if (!newHits || !newValid)
+                        LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
+                    if (closestUserHits)
+                        pbrt_sycl::free(closestUserHits, queue);
+                    if (closestUserHitValid)
+                        pbrt_sycl::free(closestUserHitValid, queue);
+                    closestUserHits = newHits;
+                    closestUserHitValid = newValid;
+                    closestUserHitCapacity = nRays;
+                }
+                userHits = closestUserHits;
+                userHitValid = closestUserHitValid;
             }
-            if (hasUserGeom && (!userHits || !userHitValid))
-                LOG_FATAL("Unable to allocate SYCL shared buffers for closest-hit traversal.");
 
             LOG_VERBOSE("SYCL IntersectClosest: traversable=%p nRays=%d featureMask=0x%x hasUserGeom=%d",
                         (void*)traversable, nRays, (unsigned)featureMask, (int)hasUserGeom);
@@ -351,10 +372,6 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 }
             });
 
-            if (userHits)
-                pbrt_sycl::free(userHits, queue);
-            if (userHitValid)
-                pbrt_sycl::free(userHitValid, queue);
             return;
         }
     }
