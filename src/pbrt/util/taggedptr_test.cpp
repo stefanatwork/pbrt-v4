@@ -19,7 +19,11 @@ struct IntType {
 struct Handle : public TaggedPointer<IntType<0>, IntType<1>, IntType<2>, IntType<3>,
                                      IntType<4>, IntType<5>, IntType<6>, IntType<7>,
                                      IntType<8>, IntType<9>, IntType<10>, IntType<11>,
-                                     IntType<12>, IntType<13>, IntType<14>, IntType<15>> {
+                                     IntType<12>, IntType<13>, IntType<14>
+#ifndef PBRT_BUILD_SYCL_BACKEND
+                                     , IntType<15>
+#endif
+                                     > {
     using TaggedPointer::TaggedPointer;
 
     int func() {
@@ -60,8 +64,13 @@ struct HandleWithEightConcreteTypes
 TEST(TaggedPointer, Basics) {
     EXPECT_EQ(nullptr, Handle().ptr());
 
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    EXPECT_EQ(15, Handle::MaxTag());
+    EXPECT_EQ(16, Handle::NumTags());
+#else
     EXPECT_EQ(16, Handle::MaxTag());
     EXPECT_EQ(17, Handle::NumTags());
+#endif
 
     IntType<0> it0;
     IntType<1> it1;
@@ -78,7 +87,9 @@ TEST(TaggedPointer, Basics) {
     IntType<12> it12;
     IntType<13> it13;
     IntType<14> it14;
+#ifndef PBRT_BUILD_SYCL_BACKEND
     IntType<15> it15;
+#endif
 
     EXPECT_TRUE(Handle(&it0).Is<IntType<0>>());
     EXPECT_TRUE(Handle(&it1).Is<IntType<1>>());
@@ -95,7 +106,9 @@ TEST(TaggedPointer, Basics) {
     EXPECT_TRUE(Handle(&it12).Is<IntType<12>>());
     EXPECT_TRUE(Handle(&it13).Is<IntType<13>>());
     EXPECT_TRUE(Handle(&it14).Is<IntType<14>>());
+#ifndef PBRT_BUILD_SYCL_BACKEND
     EXPECT_TRUE(Handle(&it15).Is<IntType<15>>());
+#endif
 
     EXPECT_FALSE(Handle(&it0).Is<IntType<1>>());
     EXPECT_FALSE(Handle(&it1).Is<IntType<0>>());
@@ -112,7 +125,9 @@ TEST(TaggedPointer, Basics) {
     EXPECT_FALSE(Handle(&it12).Is<IntType<13>>());
     EXPECT_FALSE(Handle(&it13).Is<IntType<12>>());
     EXPECT_FALSE(Handle(&it14).Is<IntType<10>>());
+#ifndef PBRT_BUILD_SYCL_BACKEND
     EXPECT_FALSE(Handle(&it15).Is<IntType<11>>());
+#endif
 
     EXPECT_EQ(0, Handle(nullptr).Tag());
     EXPECT_EQ(1, Handle(&it0).Tag());
@@ -130,7 +145,9 @@ TEST(TaggedPointer, Basics) {
     EXPECT_EQ(13, Handle(&it12).Tag());
     EXPECT_EQ(14, Handle(&it13).Tag());
     EXPECT_EQ(15, Handle(&it14).Tag());
+#ifndef PBRT_BUILD_SYCL_BACKEND
     EXPECT_EQ(16, Handle(&it15).Tag());
+#endif
 
     EXPECT_EQ(1, Handle::TypeIndex<decltype(it0)>());
     EXPECT_EQ(2, Handle::TypeIndex<decltype(it1)>());
@@ -147,7 +164,9 @@ TEST(TaggedPointer, Basics) {
     EXPECT_EQ(13, Handle::TypeIndex<decltype(it12)>());
     EXPECT_EQ(14, Handle::TypeIndex<decltype(it13)>());
     EXPECT_EQ(15, Handle::TypeIndex<decltype(it14)>());
+#ifndef PBRT_BUILD_SYCL_BACKEND
     EXPECT_EQ(16, Handle::TypeIndex<decltype(it15)>());
+#endif
 
     EXPECT_EQ(&it0, Handle(&it0).CastOrNullptr<IntType<0>>());
     EXPECT_EQ(nullptr, Handle(&it0).CastOrNullptr<IntType<1>>());
@@ -262,10 +281,12 @@ TEST(TaggedPointer, Dispatch) {
     ASSERT_EQ(14, it14.cfunc());
     EXPECT_EQ(14, h14.cfunc());
 
+#ifndef PBRT_BUILD_SYCL_BACKEND
     IntType<15> it15;
     Handle h15(&it15);
     ASSERT_EQ(15, it15.func());
     EXPECT_EQ(15, h15.func());
     ASSERT_EQ(15, it15.cfunc());
     EXPECT_EQ(15, h15.cfunc());
+#endif
 }
