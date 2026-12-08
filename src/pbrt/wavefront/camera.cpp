@@ -29,9 +29,22 @@ void WavefrontPathIntegrator::GenerateCameraRays(int y0, const Transform *moving
     } else if (sampler.Is<HaltonSampler>()) {
         GenerateCameraRays<HaltonSampler>(y0, movingFromCamera, sampleIndex);
         return;
+    } else if (sampler.Is<SobolSampler>()) {
+        GenerateCameraRays<SobolSampler>(y0, movingFromCamera, sampleIndex);
+        return;
+    } else if (sampler.Is<PaddedSobolSampler>()) {
+        GenerateCameraRays<PaddedSobolSampler>(y0, movingFromCamera, sampleIndex);
+        return;
+    } else if (sampler.Is<ZSobolSampler>()) {
+        GenerateCameraRays<ZSobolSampler>(y0, movingFromCamera, sampleIndex);
+        return;
+    } else if (sampler.Is<PMJ02BNSampler>()) {
+        GenerateCameraRays<PMJ02BNSampler>(y0, movingFromCamera, sampleIndex);
+        return;
     }
     LOG_FATAL("SYCL camera-ray kernel path currently supports only the "
-              "\"independent\", \"stratified\" and \"halton\" samplers.");
+              "\"independent\", \"stratified\", \"halton\", \"sobol\", "
+              "\"paddedsobol\", \"zsobol\" and \"pmj02bn\" samplers.");
 #else
     auto generateRays = [=](auto sampler) {
         using ConcreteSampler = std::remove_reference_t<decltype(*sampler)>;

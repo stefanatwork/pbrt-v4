@@ -71,6 +71,19 @@ def render(name, scene, backend):
     return read_pfm(image)
 
 
+def compare(name, cpu, gpu):
+    if not all(math.isfinite(x) for x in cpu + gpu):
+        raise RuntimeError(f"{name}: non-finite pixel")
+    energy = sum(x * x for x in cpu)
+    if energy == 0:
+        raise RuntimeError(f"{name}: blank reference image")
+    error = sum((x - y) ** 2 for x, y in zip(cpu, gpu)) / energy
+    print(f"{name}: relative squared error {error:.6g}", flush=True)
+    if error > 0.001:
+        raise RuntimeError(f"{name}: CPU/SYCL images differ excessively")
+    return energy
+
+
 for name, camera in cameras.items():
     static_image = None
     for animated in (False, True):
@@ -80,16 +93,17 @@ for name, camera in cameras.items():
             scene = scene.replace(look_at, motion)
         cpu = render(test_name, scene, "cpu")
         gpu = render(test_name, scene, "sycl")
-        if not all(math.isfinite(x) for x in cpu + gpu):
-            raise RuntimeError(f"{test_name}: non-finite pixel")
-        energy = sum(x * x for x in cpu)
-        if energy == 0:
-            raise RuntimeError(f"{test_name}: blank reference image")
-        error = sum((x - y) ** 2 for x, y in zip(cpu, gpu)) / energy
-        print(f"{test_name}: relative squared error {error:.6g}", flush=True)
-        if error > 0.001:
-            raise RuntimeError(f"{test_name}: CPU/SYCL images differ excessively")
+        energy = compare(test_name, cpu, gpu)
         if not animated:
             static_image = gpu
         elif sum((x - y) ** 2 for x, y in zip(static_image, gpu)) < 0.01 * energy:
             raise RuntimeError(f"{test_name}: camera motion had no effect")
+
+for sampler, camera_name in (("sobol", "spherical-equalarea"),
+                             ("zsobol", "spherical-equirectangular"),
+                             ("paddedsobol", "orthographic"),
+                             ("pmj02bn", "realistic-aperture")):
+    test_name = f"{sampler}-{camera_name}-animated"
+    scene = scene_template.replace(camera_line, cameras[camera_name]).replace(look_at, motion)
+    scene = scene.replace('Sampler "independent"', f'Sampler "{sampler}"')
+    compare(test_name, render(test_name, scene, "cpu"), render(test_name, scene, "sycl"))

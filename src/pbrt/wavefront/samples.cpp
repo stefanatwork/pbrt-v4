@@ -27,9 +27,22 @@ void WavefrontPathIntegrator::GenerateRaySamples(int wavefrontDepth, int sampleI
     } else if (sampler.Is<HaltonSampler>()) {
         GenerateRaySamples<HaltonSampler>(wavefrontDepth, sampleIndex);
         return;
+    } else if (sampler.Is<SobolSampler>()) {
+        GenerateRaySamples<SobolSampler>(wavefrontDepth, sampleIndex);
+        return;
+    } else if (sampler.Is<ZSobolSampler>()) {
+        GenerateRaySamples<ZSobolSampler>(wavefrontDepth, sampleIndex);
+        return;
+    } else if (sampler.Is<PaddedSobolSampler>()) {
+        GenerateRaySamples<PaddedSobolSampler>(wavefrontDepth, sampleIndex);
+        return;
+    } else if (sampler.Is<PMJ02BNSampler>()) {
+        GenerateRaySamples<PMJ02BNSampler>(wavefrontDepth, sampleIndex);
+        return;
     }
     LOG_FATAL("SYCL sample-generation kernel path currently supports only the "
-              "\"independent\", \"stratified\" and \"halton\" samplers.");
+              "\"independent\", \"stratified\", \"halton\", \"sobol\", \"zsobol\", "
+              "\"paddedsobol\" and \"pmj02bn\" samplers.");
 #else
     auto generateSamples = [=](auto sampler) {
         using ConcreteSampler = std::remove_reference_t<decltype(*sampler)>;

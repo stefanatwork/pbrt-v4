@@ -151,12 +151,20 @@ class PaddedSobolSampler {
     static PaddedSobolSampler *Create(const ParameterDictionary &parameters,
                                       const FileLoc *loc, Allocator alloc);
 
-    PaddedSobolSampler(int samplesPerPixel, RandomizeStrategy randomizer, int seed = 0)
+    PaddedSobolSampler(int samplesPerPixel, RandomizeStrategy randomizer, int seed = 0,
+                       Allocator alloc = {})
         : samplesPerPixel(samplesPerPixel), randomize(randomizer), seed(seed) {
         if (!IsPowerOf2(samplesPerPixel))
             Warning(
                 "Sobol samplers with non power-of-two sample counts (%d) are suboptimal.",
                 samplesPerPixel);
+#ifdef PBRT_BUILD_SYCL_BACKEND
+        uint32_t *matrices = alloc.allocate_object<uint32_t>(2 * SobolMatrixSize);
+        std::copy(SobolMatrices32, SobolMatrices32 + 2 * SobolMatrixSize, matrices);
+        syclMatrices = matrices;
+#else
+        (void)alloc;
+#endif
     }
 
     PBRT_CPU_GPU
@@ -204,16 +212,25 @@ class PaddedSobolSampler {
 
   private:
     // PaddedSobolSampler Private Methods
+    template <typename R>
+    PBRT_CPU_GPU Float Sample(uint32_t index, int dim, R randomizer) const {
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+        return SobolSample(index, dim, randomizer, syclMatrices);
+#else
+        return SobolSample(index, dim, randomizer);
+#endif
+    }
+
     PBRT_CPU_GPU
     Float SampleDimension(int dimension, uint32_t a, uint32_t hash) const {
         if (randomize == RandomizeStrategy::None)
-            return SobolSample(a, dimension, NoRandomizer());
+            return Sample(a, dimension, NoRandomizer());
         else if (randomize == RandomizeStrategy::PermuteDigits)
-            return SobolSample(a, dimension, BinaryPermuteScrambler(hash));
+            return Sample(a, dimension, BinaryPermuteScrambler(hash));
         else if (randomize == RandomizeStrategy::FastOwen)
-            return SobolSample(a, dimension, FastOwenScrambler(hash));
+            return Sample(a, dimension, FastOwenScrambler(hash));
         else
-            return SobolSample(a, dimension, OwenScrambler(hash));
+            return Sample(a, dimension, OwenScrambler(hash));
     }
 
     // PaddedSobolSampler Private Members
@@ -221,6 +238,9 @@ class PaddedSobolSampler {
     RandomizeStrategy randomize;
     Point2i pixel;
     int sampleIndex, dimension;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    const uint32_t *syclMatrices = nullptr;
+#endif
 };
 
 // ZSobolSampler Definition
@@ -228,7 +248,7 @@ class ZSobolSampler {
   public:
     // ZSobolSampler Public Methods
     ZSobolSampler(int samplesPerPixel, Point2i fullResolution,
-                  RandomizeStrategy randomize, int seed = 0)
+                  RandomizeStrategy randomize, int seed = 0, Allocator alloc = {})
         : randomize(randomize), seed(seed) {
         if (!IsPowerOf2(samplesPerPixel))
             Warning(
@@ -238,6 +258,13 @@ class ZSobolSampler {
         int res = RoundUpPow2(std::max(fullResolution.x, fullResolution.y));
         int log4SamplesPerPixel = (log2SamplesPerPixel + 1) / 2;
         nBase4Digits = Log2Int(res) + log4SamplesPerPixel;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+        uint32_t *matrices = alloc.allocate_object<uint32_t>(2 * SobolMatrixSize);
+        std::copy(SobolMatrices32, SobolMatrices32 + 2 * SobolMatrixSize, matrices);
+        syclMatrices = matrices;
+#else
+        (void)alloc;
+#endif
     }
 
     PBRT_CPU_GPU
@@ -263,13 +290,13 @@ class ZSobolSampler {
         // Generate 1D Sobol\+$'$ sample at _sampleIndex_
         uint32_t sampleHash = Hash(dimension, seed);
         if (randomize == RandomizeStrategy::None)
-            return SobolSample(sampleIndex, 0, NoRandomizer());
+            return Sample(sampleIndex, 0, NoRandomizer());
         else if (randomize == RandomizeStrategy::PermuteDigits)
-            return SobolSample(sampleIndex, 0, BinaryPermuteScrambler(sampleHash));
+            return Sample(sampleIndex, 0, BinaryPermuteScrambler(sampleHash));
         else if (randomize == RandomizeStrategy::FastOwen)
-            return SobolSample(sampleIndex, 0, FastOwenScrambler(sampleHash));
+            return Sample(sampleIndex, 0, FastOwenScrambler(sampleHash));
         else
-            return SobolSample(sampleIndex, 0, OwenScrambler(sampleHash));
+            return Sample(sampleIndex, 0, OwenScrambler(sampleHash));
     }
 
     PBRT_CPU_GPU
@@ -280,17 +307,17 @@ class ZSobolSampler {
         uint64_t bits = Hash(dimension, seed);
         uint32_t sampleHash[2] = {uint32_t(bits), uint32_t(bits >> 32)};
         if (randomize == RandomizeStrategy::None)
-            return {SobolSample(sampleIndex, 0, NoRandomizer()),
-                    SobolSample(sampleIndex, 1, NoRandomizer())};
+            return {Sample(sampleIndex, 0, NoRandomizer()),
+                    Sample(sampleIndex, 1, NoRandomizer())};
         else if (randomize == RandomizeStrategy::PermuteDigits)
-            return {SobolSample(sampleIndex, 0, BinaryPermuteScrambler(sampleHash[0])),
-                    SobolSample(sampleIndex, 1, BinaryPermuteScrambler(sampleHash[1]))};
+            return {Sample(sampleIndex, 0, BinaryPermuteScrambler(sampleHash[0])),
+                    Sample(sampleIndex, 1, BinaryPermuteScrambler(sampleHash[1]))};
         else if (randomize == RandomizeStrategy::FastOwen)
-            return {SobolSample(sampleIndex, 0, FastOwenScrambler(sampleHash[0])),
-                    SobolSample(sampleIndex, 1, FastOwenScrambler(sampleHash[1]))};
+            return {Sample(sampleIndex, 0, FastOwenScrambler(sampleHash[0])),
+                    Sample(sampleIndex, 1, FastOwenScrambler(sampleHash[1]))};
         else
-            return {SobolSample(sampleIndex, 0, OwenScrambler(sampleHash[0])),
-                    SobolSample(sampleIndex, 1, OwenScrambler(sampleHash[1]))};
+            return {Sample(sampleIndex, 0, OwenScrambler(sampleHash[0])),
+                    Sample(sampleIndex, 1, OwenScrambler(sampleHash[1]))};
     }
 
     PBRT_CPU_GPU
@@ -302,7 +329,11 @@ class ZSobolSampler {
     PBRT_CPU_GPU
     uint64_t GetSampleIndex() const {
         // Define the full set of 4-way permutations in _permutations_
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+        const uint8_t permutations[24][4] = {
+#else
         static const uint8_t permutations[24][4] = {
+#endif
             {0, 1, 2, 3},
             {0, 1, 3, 2},
             {0, 2, 1, 3},
@@ -358,11 +389,23 @@ class ZSobolSampler {
     }
 
   private:
+    template <typename R>
+    PBRT_CPU_GPU Float Sample(uint64_t index, int dim, R randomizer) const {
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+        return SobolSample(index, dim, randomizer, syclMatrices);
+#else
+        return SobolSample(index, dim, randomizer);
+#endif
+    }
+
     // ZSobolSampler Private Members
     RandomizeStrategy randomize;
     int seed, log2SamplesPerPixel, nBase4Digits;
     uint64_t mortonIndex;
     int dimension;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    const uint32_t *syclMatrices = nullptr;
+#endif
 };
 
 // PMJ02BNSampler Definition
@@ -392,7 +435,7 @@ class PMJ02BNSampler {
         uint64_t hash = Hash(pixel, dimension, seed);
         int index = PermutationElement(sampleIndex, samplesPerPixel, hash);
 
-        Float delta = BlueNoise(dimension, pixel);
+        Float delta = SampleBlueNoise(dimension);
         ++dimension;
         return std::min((index + delta) / samplesPerPixel, OneMinusEpsilon);
     }
@@ -416,9 +459,9 @@ class PMJ02BNSampler {
         }
 
         // Return randomized pmj02bn sample for current dimension
-        Point2f u = GetPMJ02BNSample(pmjInstance, index);
+        Point2f u = SamplePMJ(pmjInstance, index);
         // Apply Cranley-Patterson rotation to pmj02bn sample _u_
-        u += Vector2f(BlueNoise(dimension, pixel), BlueNoise(dimension + 1, pixel));
+        u += Vector2f(SampleBlueNoise(dimension), SampleBlueNoise(dimension + 1));
         if (u.x >= 1)
             u.x -= 1;
         if (u.y >= 1)
@@ -432,12 +475,43 @@ class PMJ02BNSampler {
     std::string ToString() const;
 
   private:
+    PBRT_CPU_GPU
+    Float SampleBlueNoise(int textureIndex) const {
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+        CHECK(textureIndex >= 0 && pixel.x >= 0 && pixel.y >= 0);
+        int x = pixel.x % BlueNoiseResolution, y = pixel.y % BlueNoiseResolution;
+        int offset = ((textureIndex % NumBlueNoiseTextures) * BlueNoiseResolution + x) *
+                         BlueNoiseResolution +
+                     y;
+        return syclBlueNoise[offset] / 65535.f;
+#else
+        return BlueNoise(textureIndex, pixel);
+#endif
+    }
+
+    PBRT_CPU_GPU
+    Point2f SamplePMJ(int setIndex, int index) const {
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+        DCHECK_LT(index, nPMJ02bnSamples);
+        int offset = 2 * ((setIndex % nPMJ02bnSets) * nPMJ02bnSamples +
+                          index % nPMJ02bnSamples);
+        return {Float(syclPMJ[offset]) * 0x1p-32f,
+                Float(syclPMJ[offset + 1]) * 0x1p-32f};
+#else
+        return GetPMJ02BNSample(setIndex, index);
+#endif
+    }
+
     // PMJ02BNSampler Private Members
     int samplesPerPixel, seed;
     int pixelTileSize;
     pstd::vector<Point2f> *pixelSamples;
     Point2i pixel;
     int sampleIndex, dimension;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    const uint16_t *syclBlueNoise = nullptr;
+    const uint32_t *syclPMJ = nullptr;
+#endif
 };
 
 // IndependentSampler Definition
@@ -482,13 +556,39 @@ class SobolSampler {
   public:
     // SobolSampler Public Methods
     SobolSampler(int samplesPerPixel, Point2i fullResolution, RandomizeStrategy randomize,
-                 int seed = 0)
+                 int seed = 0, Allocator alloc = {})
         : samplesPerPixel(samplesPerPixel), seed(seed), randomize(randomize) {
         if (!IsPowerOf2(samplesPerPixel))
             Warning("Non power-of-two sample count %d will perform suboptimally with the "
                     "SobolSampler.",
                     samplesPerPixel);
         scale = RoundUpPow2(std::max(fullResolution.x, fullResolution.y));
+        int m = Log2Int(scale);
+        if (m > VdCSobolMatrixInverseRows ||
+            uint64_t(samplesPerPixel) > (1ull << (SobolMatrixSize - 2 * m)))
+            ErrorExit("SobolSampler resolution and sample count exceed the 52-bit index.");
+#ifdef PBRT_BUILD_SYCL_BACKEND
+        uint32_t *matrices = alloc.allocate_object<uint32_t>(NSobolDimensions * SobolMatrixSize);
+        std::copy(SobolMatrices32, SobolMatrices32 + NSobolDimensions * SobolMatrixSize,
+                  matrices);
+        syclMatrices = matrices;
+        if (m > 0) {
+            uint64_t *interval = alloc.allocate_object<uint64_t>(2 * SobolMatrixSize);
+            if (m <= VdCSobolMatrixRows)
+                std::copy(VdCSobolMatrices[m - 1],
+                          VdCSobolMatrices[m - 1] + SobolMatrixSize, interval);
+            else
+                // At m=26, only frame zero fits in the 52-bit Sobol index.
+                std::fill(interval, interval + SobolMatrixSize, 0);
+            std::copy(VdCSobolMatricesInv[m - 1],
+                      VdCSobolMatricesInv[m - 1] + SobolMatrixSize,
+                      interval + SobolMatrixSize);
+            syclInterval = interval;
+            syclIntervalInverse = interval + SobolMatrixSize;
+        }
+#else
+        (void)alloc;
+#endif
     }
 
     PBRT_CPU_GPU
@@ -504,7 +604,12 @@ class SobolSampler {
     void StartPixelSample(Point2i p, int sampleIndex, int dim) {
         pixel = p;
         dimension = std::max(2, dim);
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+        sobolIndex = SobolIntervalToIndex(Log2Int(scale), sampleIndex, pixel,
+                                          syclInterval, syclIntervalInverse);
+#else
         sobolIndex = SobolIntervalToIndex(Log2Int(scale), sampleIndex, pixel);
+#endif
     }
 
     PBRT_CPU_GPU
@@ -525,8 +630,7 @@ class SobolSampler {
 
     PBRT_CPU_GPU
     Point2f GetPixel2D() {
-        Point2f u(SobolSample(sobolIndex, 0, NoRandomizer()),
-                  SobolSample(sobolIndex, 1, NoRandomizer()));
+        Point2f u(Sample(0, NoRandomizer()), Sample(1, NoRandomizer()));
         // Remap Sobol\+$'$ dimensions used for pixel samples
         for (int dim = 0; dim < 2; ++dim) {
             DCHECK_RARE(1e-7, u[dim] * scale - pixel[dim] < 0);
@@ -542,20 +646,29 @@ class SobolSampler {
 
   private:
     // SobolSampler Private Methods
+    template <typename R>
+    PBRT_CPU_GPU Float Sample(int dimension, R randomizer) const {
+#if defined(PBRT_BUILD_SYCL_BACKEND) && defined(__SYCL_DEVICE_ONLY__)
+        return SobolSample(sobolIndex, dimension, randomizer, syclMatrices);
+#else
+        return SobolSample(sobolIndex, dimension, randomizer);
+#endif
+    }
+
     PBRT_CPU_GPU
     Float SampleDimension(int dimension) const {
         // Return un-randomized Sobol\+$'$ sample if appropriate
         if (randomize == RandomizeStrategy::None)
-            return SobolSample(sobolIndex, dimension, NoRandomizer());
+            return Sample(dimension, NoRandomizer());
 
         // Return randomized Sobol\+$'$ sample using _randomize_
         uint32_t hash = Hash(dimension, seed);
         if (randomize == RandomizeStrategy::PermuteDigits)
-            return SobolSample(sobolIndex, dimension, BinaryPermuteScrambler(hash));
+            return Sample(dimension, BinaryPermuteScrambler(hash));
         else if (randomize == RandomizeStrategy::FastOwen)
-            return SobolSample(sobolIndex, dimension, FastOwenScrambler(hash));
+            return Sample(dimension, FastOwenScrambler(hash));
         else
-            return SobolSample(sobolIndex, dimension, OwenScrambler(hash));
+            return Sample(dimension, OwenScrambler(hash));
     }
 
     // SobolSampler Private Members
@@ -564,6 +677,10 @@ class SobolSampler {
     Point2i pixel;
     int dimension;
     int64_t sobolIndex;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    const uint32_t *syclMatrices = nullptr;
+    const uint64_t *syclInterval = nullptr, *syclIntervalInverse = nullptr;
+#endif
 };
 
 // StratifiedSampler Definition

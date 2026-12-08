@@ -14,10 +14,12 @@ namespace pbrt {
 // Sobol Matrix Declarations
 static constexpr int NSobolDimensions = 1024;
 static constexpr int SobolMatrixSize = 52;
+static constexpr int VdCSobolMatrixRows = 25;
+static constexpr int VdCSobolMatrixInverseRows = 26;
 extern PBRT_CONST uint32_t SobolMatrices32[NSobolDimensions * SobolMatrixSize];
 
-extern PBRT_CONST uint64_t VdCSobolMatrices[][SobolMatrixSize];
-extern PBRT_CONST uint64_t VdCSobolMatricesInv[][SobolMatrixSize];
+extern PBRT_CONST uint64_t VdCSobolMatrices[VdCSobolMatrixRows][SobolMatrixSize];
+extern PBRT_CONST uint64_t VdCSobolMatricesInv[VdCSobolMatrixInverseRows][SobolMatrixSize];
 
 }  // namespace pbrt
 

@@ -131,7 +131,7 @@ PaddedSobolSampler *PaddedSobolSampler::Create(const ParameterDictionary &parame
         ErrorExit(loc, "%s: unknown randomization strategy given to PaddedSobolSampler",
                   s);
 
-    return alloc.new_object<PaddedSobolSampler>(nsamp, randomizer, seed);
+    return alloc.new_object<PaddedSobolSampler>(nsamp, randomizer, seed, alloc);
 }
 
 // ZSobolSampler Method Definitions
@@ -169,12 +169,32 @@ ZSobolSampler *ZSobolSampler::Create(const ParameterDictionary &parameters,
     else
         ErrorExit(loc, "%s: unknown randomization strategy given to ZSobolSampler", s);
 
-    return alloc.new_object<ZSobolSampler>(nsamp, fullResolution, randomizer, seed);
+    return alloc.new_object<ZSobolSampler>(nsamp, fullResolution, randomizer, seed, alloc);
 }
 
 // PMJ02BNSampler Method Definitions
 PMJ02BNSampler::PMJ02BNSampler(int samplesPerPixel, int seed, Allocator alloc)
     : samplesPerPixel(samplesPerPixel), seed(seed) {
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    constexpr int blueNoiseSize = NumBlueNoiseTextures * BlueNoiseResolution *
+                                  BlueNoiseResolution;
+    uint16_t *blueNoise = alloc.allocate_object<uint16_t>(blueNoiseSize);
+    for (int t = 0; t < NumBlueNoiseTextures; ++t)
+        for (int x = 0; x < BlueNoiseResolution; ++x)
+            std::copy(BlueNoiseTextures[t][x],
+                      BlueNoiseTextures[t][x] + BlueNoiseResolution,
+                      blueNoise + (t * BlueNoiseResolution + x) * BlueNoiseResolution);
+    syclBlueNoise = blueNoise;
+
+    uint32_t *pmj = alloc.allocate_object<uint32_t>(nPMJ02bnSets * nPMJ02bnSamples * 2);
+    for (int s = 0; s < nPMJ02bnSets; ++s)
+        for (int i = 0; i < nPMJ02bnSamples; ++i) {
+            int offset = 2 * (s * nPMJ02bnSamples + i);
+            pmj[offset] = pmj02bnSamples[s][i][0];
+            pmj[offset + 1] = pmj02bnSamples[s][i][1];
+        }
+    syclPMJ = pmj;
+#endif
     if (!IsPowerOf4(samplesPerPixel))
         Warning("PMJ02BNSampler results are best with power-of-4 samples per "
                 "pixel (1, 4, 16, 64, ...)");
@@ -282,7 +302,7 @@ SobolSampler *SobolSampler::Create(const ParameterDictionary &parameters,
 
     int seed = parameters.GetOneInt("seed", Options->seed);
 
-    return alloc.new_object<SobolSampler>(nsamp, fullResolution, randomizer, seed);
+    return alloc.new_object<SobolSampler>(nsamp, fullResolution, randomizer, seed, alloc);
 }
 
 // StratifiedSampler Method Definitions

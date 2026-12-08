@@ -176,18 +176,24 @@ PBRT_CPU_GPU inline uint32_t MultiplyGenerator(pstd::span<const uint32_t> C, uin
 }
 
 template <typename R>
-PBRT_CPU_GPU inline Float SobolSample(int64_t a, int dimension, R randomizer) {
+PBRT_CPU_GPU inline Float SobolSample(int64_t a, int dimension, R randomizer,
+                                      const uint32_t *matrices) {
     DCHECK_LT(dimension, NSobolDimensions);
     DCHECK(a >= 0 && a < (1ull << SobolMatrixSize));
     // Compute initial Sobol\+$'$ sample _v_ using generator matrices
     uint32_t v = 0;
     for (int i = dimension * SobolMatrixSize; a != 0; a >>= 1, i++)
         if (a & 1)
-            v ^= SobolMatrices32[i];
+            v ^= matrices[i];
 
     // Randomize Sobol\+$'$ sample and return floating-point value
     v = randomizer(v);
     return std::min(v * 0x1p-32f, FloatOneMinusEpsilon);
+}
+
+template <typename R>
+PBRT_CPU_GPU inline Float SobolSample(int64_t a, int dimension, R randomizer) {
+    return SobolSample(a, dimension, randomizer, SobolMatrices32);
 }
 
 PBRT_CPU_GPU inline Float BlueNoiseSample(Point2i p, int instance) {
@@ -274,7 +280,8 @@ enum class RandomizeStrategy { None, PermuteDigits, FastOwen, Owen };
 std::string ToString(RandomizeStrategy r);
 
 PBRT_CPU_GPU
-inline uint64_t SobolIntervalToIndex(uint32_t m, uint64_t frame, Point2i p) {
+inline uint64_t SobolIntervalToIndex(uint32_t m, uint64_t frame, Point2i p,
+                                     const uint64_t *matrix, const uint64_t *inverse) {
     if (m == 0)
         return frame;
 
@@ -284,16 +291,24 @@ inline uint64_t SobolIntervalToIndex(uint32_t m, uint64_t frame, Point2i p) {
     uint64_t delta = 0;
     for (int c = 0; frame; frame >>= 1, ++c)
         if (frame & 1)  // Add flipped column m + c + 1.
-            delta ^= VdCSobolMatrices[m - 1][c];
+            delta ^= matrix[c];
 
     // flipped b
     uint64_t b = (((uint64_t)((uint32_t)p.x) << m) | ((uint32_t)p.y)) ^ delta;
 
     for (int c = 0; b; b >>= 1, ++c)
         if (b & 1)  // Add column 2 * m - c.
-            index ^= VdCSobolMatricesInv[m - 1][c];
+            index ^= inverse[c];
 
     return index;
+}
+
+PBRT_CPU_GPU inline uint64_t SobolIntervalToIndex(uint32_t m, uint64_t frame, Point2i p) {
+    if (m == 0)
+        return frame;
+    const uint64_t *matrix = m <= VdCSobolMatrixRows ? VdCSobolMatrices[m - 1] : nullptr;
+    return SobolIntervalToIndex(m, frame, p, matrix,
+                                VdCSobolMatricesInv[m - 1]);
 }
 
 }  // namespace pbrt
