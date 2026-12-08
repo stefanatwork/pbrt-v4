@@ -141,6 +141,7 @@ class EmbreeAccelerationStructure {
     SyclGPUHitInfo *gpuHitInfoTable = nullptr;
     int gpuHitInfoTableSize = 0;
     pstd::vector<void *> gpuPerMeshArrays;  // USM allocations for per-mesh per-tri metadata
+    std::vector<void *> syclUserGeometryAllocations;
     ShapeIntersection *syclUserHitBuffer = nullptr;
     int *syclUserHitValidBuffer = nullptr;
     int syclUserHitBufferSize = 0;

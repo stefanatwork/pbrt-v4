@@ -171,7 +171,11 @@ PBRT_SYCL_EXTERNAL void SYCLUserGeomIntersectCallback(
             si->intr.SetIntersectionProperties(sp->GetMaterial(), {}, nullptr, r.medium);
     }
 
-    if (!si) return;
+    // Embree's SYCL traversal uses the valid mask as the callback result.
+    if (!si) {
+        args->valid[0] = 0;
+        return;
+    }
 
     unsigned int rayID = rayhit->ray.id;
     ctx->userHits[rayID]      = *si;
@@ -213,7 +217,8 @@ PBRT_SYCL_EXTERNAL void SYCLUserGeomOccludedCallback(
     if (hit) {
         args->valid[0] = -1;
         rtcRay->tfar   = -Infinity;
-    }
+    } else
+        args->valid[0] = 0;
 }
 
 SyclAggregate::SyclAggregate(

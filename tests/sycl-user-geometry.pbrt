@@ -1,0 +1,18 @@
+Film "rgb" "bool savefp16" [false] "integer xresolution" [64] "integer yresolution" [64]
+Sampler "halton" "integer pixelsamples" [8]
+Integrator "path" "integer maxdepth" [3]
+LookAt 0 1 -6  0 0 0  0 1 0
+Camera "perspective" "float fov" [45]
+WorldBegin
+AttributeBegin
+Translate 1.5 1.5 -1
+AreaLightSource "diffuse" "rgb L" [20 18 16] "bool twosided" [true]
+Material "diffuse" "rgb reflectance" [0.2 0.2 0.2]
+Shape "sphere" "float radius" [0.5]
+AttributeEnd
+AttributeBegin
+Material "diffuse" "rgb reflectance" [0.7 0.4 0.2]
+Shape "sphere" "float radius" [1]
+AttributeEnd
+Material "diffuse" "rgb reflectance" [0.6 0.6 0.6]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-4 -1 -4  -4 -1 4  4 -1 4  4 -1 -4]

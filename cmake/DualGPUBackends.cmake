@@ -136,4 +136,10 @@ if (PBRT_DUAL_TEST_SYCL_GPU)
                     "$<TARGET_FILE:pbrt_exe>" "${CMAKE_CURRENT_SOURCE_DIR}"
                     "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties (dual-backend-sycl-cameras PROPERTIES TIMEOUT 3600 RUN_SERIAL TRUE)
+  add_test (NAME dual-backend-sycl-user-geometry
+            COMMAND "${PBRT_SYCL_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-user-geometry.py"
+                    "$<TARGET_FILE:pbrt_exe>"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-user-geometry.pbrt"
+                    "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties (dual-backend-sycl-user-geometry PROPERTIES TIMEOUT 3600 RUN_SERIAL TRUE)
 endif ()

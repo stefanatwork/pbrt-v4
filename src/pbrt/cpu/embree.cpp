@@ -477,7 +477,37 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
 #endif
 
             rtcSetGeometryUserPrimitiveCount(rtcGeom, 1);
-            rtcSetGeometryUserData(rtcGeom, (void *)&geom);
+            GeometryData *callbackGeom = &geom;
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+            if (useSYCL) {
+                // Both the metadata and the primitive it references are read on the GPU.
+                auto &queue = GetSYCLQueue();
+                callbackGeom = pbrt_sycl::malloc_shared<GeometryData>(1, queue);
+                if (!callbackGeom)
+                    LOG_FATAL("Failed to allocate SYCL user geometry metadata");
+                new (callbackGeom) GeometryData(geom);
+                syclUserGeometryAllocations.push_back(callbackGeom);
+
+                if (const auto *gp = geom.primitive.CastOrNullptr<GeometricPrimitive>()) {
+                    auto *copy = pbrt_sycl::malloc_shared<GeometricPrimitive>(1, queue);
+                    if (!copy)
+                        LOG_FATAL("Failed to allocate SYCL geometric primitive");
+                    new (copy) GeometricPrimitive(*gp);
+                    syclUserGeometryAllocations.push_back(copy);
+                    callbackGeom->primitive = Primitive(copy);
+                } else if (const auto *sp = geom.primitive.CastOrNullptr<SimplePrimitive>()) {
+                    auto *copy = pbrt_sycl::malloc_shared<SimplePrimitive>(1, queue);
+                    if (!copy)
+                        LOG_FATAL("Failed to allocate SYCL simple primitive");
+                    new (copy) SimplePrimitive(*sp);
+                    syclUserGeometryAllocations.push_back(copy);
+                    callbackGeom->primitive = Primitive(copy);
+                } else {
+                    ErrorExit("SYCL user geometry requires a simple or geometric primitive.");
+                }
+            }
+#endif
+            rtcSetGeometryUserData(rtcGeom, callbackGeom);
             rtcSetGeometryBoundsFunction(rtcGeom, UserPrimitiveBoundsFunc, nullptr);
             rtcSetGeometryIntersectFunction(rtcGeom, UserPrimitiveIntersectFunc);
             rtcSetGeometryOccludedFunction(rtcGeom, UserPrimitiveOccludedFunc);
@@ -870,6 +900,9 @@ EmbreeAccelerationStructure::~EmbreeAccelerationStructure() {
     for (void *ptr : gpuPerMeshArrays)
         pbrt_sycl::free(ptr, GetSYCLQueue());
     gpuPerMeshArrays.clear();
+    for (void *ptr : syclUserGeometryAllocations)
+        pbrt_sycl::free(ptr, GetSYCLQueue());
+    syclUserGeometryAllocations.clear();
 #endif
 }
 
