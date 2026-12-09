@@ -104,6 +104,29 @@ class WorkQueue : public SOA<WorkItem> {
         return index;
     }
 
+    // Like Push(), but all converged lanes calling it must push to the same queue:
+    // on SYCL devices they share a single atomic increment.
+    PBRT_CPU_GPU
+    int PushAggregated(WorkItem w) {
+#if defined(__SYCL_DEVICE_ONLY__) && PBRT_HAVE_SYCL_HEADERS
+        pbrt_sycl::atomic_ref<int, pbrt_sycl::memory_order::relaxed,
+                              pbrt_sycl::memory_scope::device,
+                              pbrt_sycl::access::address_space::generic_space>
+            atomicSize(size);
+        auto g = pbrt_sycl::ext::oneapi::experimental::this_work_item::
+            get_opportunistic_group();
+        int base = 0;
+        if (g.leader())
+            base = atomicSize.fetch_add(int(g.get_local_linear_range()));
+        base = pbrt_sycl::group_broadcast(g, base, 0);
+        int index = base + int(g.get_local_linear_id());
+        (*this)[index] = w;
+        return index;
+#else
+        return Push(w);
+#endif
+    }
+
   protected:
     // WorkQueue Protected Methods
     PBRT_CPU_GPU
@@ -215,6 +238,10 @@ class MultiWorkQueue<TypePack<Ts...>> {
     template <typename T>
     PBRT_CPU_GPU int Push(const T &value) {
         return Get<T>()->Push(value);
+    }
+    template <typename T>
+    PBRT_CPU_GPU int PushAggregated(const T &value) {
+        return Get<T>()->PushAggregated(value);
     }
 
     PBRT_CPU_GPU

@@ -113,7 +113,7 @@ inline PBRT_CPU_GPU void EnqueueWorkAfterIntersection(
         PBRT_DBG("Ray hit an area light: adding to hitAreaLightQueue pixel index %d\n",
                  r.pixelIndex);
         // TODO: intr.wo == -ray.d?
-        hitAreaLightQueue->Push(HitAreaLightWorkItem{
+        hitAreaLightQueue->PushAggregated(HitAreaLightWorkItem{
             intr.areaLight, intr.p(), intr.n, intr.uv, intr.wo, r.lambda, r.depth, r.beta,
             r.r_u, r.r_l, r.prevIntrCtx, (int)r.specularBounce, r.pixelIndex});
     }
@@ -130,7 +130,7 @@ inline PBRT_CPU_GPU void EnqueueWorkAfterIntersection(
 
     auto enqueue = [=](auto ptr) {
         using Material = typename std::remove_reference_t<decltype(*ptr)>;
-        q->Push(MaterialEvalWorkItem<Material>{ptr,
+        MaterialEvalWorkItem<Material> item{ptr,
                                                intr.pi,
                                                intr.n,
                                                intr.dpdu,
@@ -151,7 +151,12 @@ inline PBRT_CPU_GPU void EnqueueWorkAfterIntersection(
                                                r.beta,
                                                r.r_u,
                                                r.etaScale,
-                                               mediumInterface});
+                                               mediumInterface};
+        // Lanes may target different queues: aggregate the atomics per queue.
+        if (q == basicEvalMaterialQueue)
+            basicEvalMaterialQueue->PushAggregated(item);
+        else
+            universalEvalMaterialQueue->PushAggregated(item);
     };
     material.Dispatch(enqueue);
 
