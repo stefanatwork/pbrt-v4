@@ -30,6 +30,11 @@
 
 namespace pbrt {
 
+struct SyclKernel_IntersectClosest;
+struct SyclKernel_IntersectShadow;
+struct SyclKernel_IntersectShadowTr;
+struct SyclKernel_IntersectOneRandom;
+
 namespace {
 
 // Thread-safe bump allocator over an upstream (USM) resource. Scene shapes are
@@ -306,7 +311,7 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
             LOG_VERBOSE("SYCL IntersectClosest: traversable=%p nRays=%d featureMask=0x%x hasUserGeom=%d",
                         (void*)traversable, nRays, (unsigned)featureMask, (int)hasUserGeom);
 
-            SYCLParallelForTraversal("SYCL IntersectClosest Traversal+Classify", nRays, featureMask, [=](int index, uint32_t feats) {
+            SYCLParallelForTraversal<SyclKernel_IntersectClosest>("SYCL IntersectClosest Traversal+Classify", nRays, featureMask, [=](int index, uint32_t feats) {
                 const RayWorkItem r = (*rayQueue)[index];
                 if (hasUserGeom)
                     userHitValid[index] = 0;
@@ -402,7 +407,7 @@ void SyclAggregate::IntersectShadow(int maxRays, ShadowRayQueue *shadowRayQueue,
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
             bool hasUserGeom = embree->HasSYCLUserGeometry();
-            SYCLParallelForTraversal("SYCL IntersectShadow", shadowRayQueue->Size(), featureMask, [=](int index, uint32_t feats) {
+            SYCLParallelForTraversal<SyclKernel_IntersectShadow>("SYCL IntersectShadow", shadowRayQueue->Size(), featureMask, [=](int index, uint32_t feats) {
                                 const ShadowRayWorkItem w = (*shadowRayQueue)[index];
                                 RTCRay rtcRay;
                                 rtcRay.org_x = w.ray.o.x;
@@ -463,7 +468,7 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
             if (hasUserGeom && (!userHits || !userHitValid))
                 LOG_FATAL("Unable to allocate SYCL shared buffer for shadow-tr traversal.");
 
-            SYCLParallelForTraversal("SYCL IntersectShadowTr", nRays, featureMask, [=](int index, uint32_t feats) {
+            SYCLParallelForTraversal<SyclKernel_IntersectShadowTr>("SYCL IntersectShadowTr", nRays, featureMask, [=](int index, uint32_t feats) {
                 const ShadowRayWorkItem w = (*shadowRayQueue)[index];
                 SampledWavelengths lambda = w.lambda;
                 SampledSpectrum Ld = w.Ld;
@@ -646,7 +651,7 @@ void SyclAggregate::IntersectOneRandom(
             if (hasUserGeom && (!userHits || !userHitValid))
                 LOG_FATAL("Unable to allocate SYCL shared buffer for subsurface traversal.");
 
-            SYCLParallelForTraversal("SYCL IntersectOneRandom", nRays, featureMask, [=](int index, uint32_t feats) {
+            SYCLParallelForTraversal<SyclKernel_IntersectOneRandom>("SYCL IntersectOneRandom", nRays, featureMask, [=](int index, uint32_t feats) {
                 const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
                 uint64_t seed = Hash(w.p0, w.p1);
                 WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);

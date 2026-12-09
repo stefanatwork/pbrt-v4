@@ -5,6 +5,7 @@
 #ifndef PBRT_GPU_SYCL_DEVICE_H
 #define PBRT_GPU_SYCL_DEVICE_H
 
+#include <type_traits>
 #include <pbrt/pbrt.h>
 
 #include <pbrt/util/log.h>
@@ -66,7 +67,10 @@ inline auto SYCLKernelProperties() {
 }
 #endif
 
-template <bool LargeGRF = false, typename F>
+// Kernels are unnamed lambdas by default. Passing an incomplete global-namespace type
+// as _Name_ gives the kernel a short mangled name (_ZTS<len><Name>), which profilers
+// and ocloc dumps show as-is.
+template <bool LargeGRF = false, typename Name = void, typename F>
 inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
     (void)description;
 #if PBRT_HAVE_SYCL_HEADERS && defined(PBRT_SYCL_KERNELS_ENABLED)
@@ -80,11 +84,16 @@ inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
     const bool statsEnabled = SYCLKernelStatsEnabled();
     const auto start = std::chrono::steady_clock::now();
     try {
-        queue.parallel_for(pbrt_sycl::range<1>(nItems), SYCLKernelProperties<LargeGRF>(),
-                           [=](pbrt_sycl::id<1> index) {
-                               auto f = kernelFunc;
-                               f(int(index[0]));
-                           });
+        auto body = [=](pbrt_sycl::id<1> index) {
+            auto f = kernelFunc;
+            f(int(index[0]));
+        };
+        if constexpr (std::is_void_v<Name>)
+            queue.parallel_for(pbrt_sycl::range<1>(nItems),
+                               SYCLKernelProperties<LargeGRF>(), body);
+        else
+            queue.parallel_for<Name>(pbrt_sycl::range<1>(nItems),
+                                     SYCLKernelProperties<LargeGRF>(), body);
         queue.wait_and_throw();
         if (statsEnabled)
             SYCLRecordKernelTime(
@@ -119,7 +128,7 @@ static const pbrt_sycl::specialization_id<uint32_t> syclEmbreeFeatureMask;
 // Like SYCLParallelFor but sets args.feature_mask via a SYCL specialization
 // constant so the JIT can generate optimised hardware RT traversal paths.
 // The callable receives (int index, uint32_t featureMask).
-template <typename F>
+template <typename Name = void, typename F>
 inline void SYCLParallelForTraversal(const char *description, int nItems,
                                       uint32_t featureMask, F &&func) {
     (void)description;
@@ -138,18 +147,20 @@ inline void SYCLParallelForTraversal(const char *description, int nItems,
     try {
         queue.submit([&](pbrt_sycl::handler &cgh) {
             cgh.set_specialization_constant<syclEmbreeFeatureMask>(featureMask);
-            cgh.parallel_for(
-                pbrt_sycl::nd_range<1>(pbrt_sycl::range<1>(nGlobal),
-                                       pbrt_sycl::range<1>(wgSize)),
-                SYCLKernelProperties<true>(),
-                [=](pbrt_sycl::nd_item<1> item, pbrt_sycl::kernel_handler kh) {
-                    int index = int(item.get_global_id(0));
-                    if (index >= nItems) return;
-                    const uint32_t feats =
-                        kh.get_specialization_constant<syclEmbreeFeatureMask>();
-                    auto f = kernelFunc;
-                    f(index, feats);
-                });
+            auto body = [=](pbrt_sycl::nd_item<1> item, pbrt_sycl::kernel_handler kh) {
+                int index = int(item.get_global_id(0));
+                if (index >= nItems) return;
+                const uint32_t feats =
+                    kh.get_specialization_constant<syclEmbreeFeatureMask>();
+                auto f = kernelFunc;
+                f(index, feats);
+            };
+            const auto range = pbrt_sycl::nd_range<1>(pbrt_sycl::range<1>(nGlobal),
+                                                      pbrt_sycl::range<1>(wgSize));
+            if constexpr (std::is_void_v<Name>)
+                cgh.parallel_for(range, SYCLKernelProperties<true>(), body);
+            else
+                cgh.parallel_for<Name>(range, SYCLKernelProperties<true>(), body);
         });
         queue.wait_and_throw();
         if (statsEnabled)

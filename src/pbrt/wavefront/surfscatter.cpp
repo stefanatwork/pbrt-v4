@@ -21,6 +21,34 @@
 
 namespace pbrt {
 
+#ifdef PBRT_BUILD_SYCL_BACKEND
+// SYCL kernel names for the per-material evaluation kernels
+template <typename ConcreteMaterial, typename TextureEvaluator>
+struct SyclEvalMaterialName;
+#define PBRT_SYCL_MATERIAL_KERNEL_NAME(M)               \
+    struct SyclKernel_EvalMaterial_##M##_Basic;         \
+    struct SyclKernel_EvalMaterial_##M##_Universal;     \
+    template <>                                         \
+    struct SyclEvalMaterialName<M##Material, BasicTextureEvaluator> { \
+        using type = SyclKernel_EvalMaterial_##M##_Basic; \
+    };                                                  \
+    template <>                                         \
+    struct SyclEvalMaterialName<M##Material, UniversalTextureEvaluator> { \
+        using type = SyclKernel_EvalMaterial_##M##_Universal; \
+    };
+PBRT_SYCL_MATERIAL_KERNEL_NAME(Dielectric)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(ThinDielectric)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(Hair)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(Diffuse)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(Conductor)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(CoatedDiffuse)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(CoatedConductor)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(Subsurface)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(DiffuseTransmission)
+PBRT_SYCL_MATERIAL_KERNEL_NAME(Measured)
+#undef PBRT_SYCL_MATERIAL_KERNEL_NAME
+#endif
+
 // EvaluateMaterialCallback Definition
 struct EvaluateMaterialCallback {
     int wavefrontDepth;
@@ -341,7 +369,8 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
 #ifdef PBRT_BUILD_GPU_RENDERER
         BackendGPUParallelFor(desc.c_str(), maxQueueSize, evalOne);
 #elif defined(PBRT_BUILD_SYCL_BACKEND)
-        SYCLParallelFor<true>(desc.c_str(), queue->Size(), [=](int index) mutable {
+        SYCLParallelFor<true, typename SyclEvalMaterialName<ConcreteMaterial, TextureEvaluator>::type>(
+            desc.c_str(), queue->Size(), [=](int index) mutable {
             evalOne(index);
         });
 #else
