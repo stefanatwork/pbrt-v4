@@ -12,6 +12,7 @@
 #include <pbrt/gpu/util.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
 #ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/image.h>
 #include <pbrt/gpu/sycl/memory.h>
 #endif
 #include <pbrt/options.h>
@@ -202,6 +203,10 @@ void CleanupPBRT() {
 
     // API Cleanup
     ParallelCleanup();
+
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    FreeSYCLImageResources();
+#endif
 
     ShutdownLogging();
 

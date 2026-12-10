@@ -12,10 +12,15 @@
 #include <pbrt/util/vecmath.h>
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 namespace pbrt {
+
+#ifdef PBRT_BUILD_SYCL_BACKEND
+struct SYCLImageLevel;
+#endif
 
 // FilterFunction Definition
 enum class FilterFunction { Point, Bilinear, Trilinear, EWA };
@@ -69,6 +74,10 @@ class MIPMap {
     PBRT_CPU_GPU const RGBColorSpace *GetRGBColorSpace() const { return colorSpace; }
     const Image &GetLevel(int level) const { return pyramid[level]; }
 
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    void InitializeSYCLImages();
+#endif
+
   private:
     // MIPMap Private Methods
     template <typename T>
@@ -86,6 +95,10 @@ class MIPMap {
     const RGBColorSpace *colorSpace;
     WrapMode wrapMode;
     MIPMapFilterOptions options;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    std::once_flag bindlessInit;
+    const SYCLImageLevel *bindlessLevels = nullptr;
+#endif
 };
 
 }  // namespace pbrt

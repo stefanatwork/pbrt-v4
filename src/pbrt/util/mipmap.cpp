@@ -4,6 +4,10 @@
 
 #include <pbrt/util/mipmap.h>
 
+#ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/image.h>
+#endif
+
 #include <pbrt/options.h>
 #include <pbrt/util/check.h>
 #include <pbrt/util/color.h>
@@ -21,6 +25,30 @@
 namespace pbrt {
 
 STAT_MEMORY_COUNTER("Memory/Image maps", imageMapBytes);
+
+#ifdef __SYCL_DEVICE_ONLY__
+static inline pbrt_sycl::float4 SampleSYCLImageLevel(const SYCLImageLevel &level,
+                                                     Point2f st, WrapMode wrapMode,
+                                                     const Image &image) {
+    namespace syclexp = pbrt_sycl::ext::oneapi::experimental;
+    if (wrapMode != WrapMode::OctahedralSphere)
+        return syclexp::sample_image<pbrt_sycl::float4>(level.sampled,
+                                                        pbrt_sycl::float2{st.x, st.y});
+
+    // Octahedral seams need reflected coordinates rather than a sampler address mode.
+    Point2i resolution = image.Resolution();
+    Float x = st.x * resolution.x - 0.5f, y = st.y * resolution.y - 0.5f;
+    int xi = pstd::floor(x), yi = pstd::floor(y);
+    auto fetch = [&](Point2i p) {
+        RemapPixelCoords(&p, resolution, wrapMode);
+        return syclexp::fetch_image<pbrt_sycl::float4>(level.fetched,
+                                                       pbrt_sycl::int2{p.x, p.y});
+    };
+    float dx = x - xi, dy = y - yi;
+    return (1 - dx) * (1 - dy) * fetch({xi, yi}) + dx * (1 - dy) * fetch({xi + 1, yi}) +
+           (1 - dx) * dy * fetch({xi, yi + 1}) + dx * dy * fetch({xi + 1, yi + 1});
+}
+#endif
 
 ///////////////////////////////////////////////////////////////////////////
 // MIPMap Helper Declarations
@@ -195,7 +223,16 @@ MIPMap::MIPMap(Image image, const RGBColorSpace *colorSpace, WrapMode wrapMode,
                Allocator alloc, const MIPMapFilterOptions &options)
     : pyramid(alloc), colorSpace(colorSpace), wrapMode(wrapMode), options(options) {
     CHECK(colorSpace);
-    pyramid = Image::GeneratePyramid(std::move(image), wrapMode, alloc);
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
+        // Devices sample bindless images; only pyramid metadata needs USM.
+        auto hostPyramid = Image::GeneratePyramid(std::move(image), wrapMode);
+        pyramid.reserve(hostPyramid.size());
+        for (Image &level : hostPyramid)
+            pyramid.push_back(std::move(level));
+    } else
+#endif
+        pyramid = Image::GeneratePyramid(std::move(image), wrapMode, alloc);
     if (Options->disableImageTextures) {
         Image top = std::move(pyramid.back());
         pyramid.clear();
@@ -205,15 +242,43 @@ MIPMap::MIPMap(Image image, const RGBColorSpace *colorSpace, WrapMode wrapMode,
                   [](const Image &im) { imageMapBytes += im.BytesUsed(); });
 }
 
+#ifdef PBRT_BUILD_SYCL_BACKEND
+void MIPMap::InitializeSYCLImages() {
+    if (!Options->useGPU || Options->gpuBackend != GPUBackend::SYCL)
+        return;
+    std::call_once(bindlessInit,
+                   [&] { bindlessLevels = CreateSYCLImageLevels(pyramid, wrapMode); });
+}
+#endif
+
 template <>
 PBRT_CPU_GPU Float MIPMap::Texel(int level, Point2i st) const {
     DCHECK(level >= 0 && level < pyramid.size());
+#ifdef __SYCL_DEVICE_ONLY__
+    DCHECK(bindlessLevels);
+    if (!RemapPixelCoords(&st, LevelResolution(level), wrapMode))
+        return 0;
+    return pbrt_sycl::ext::oneapi::experimental::fetch_image<pbrt_sycl::float4>(
+               bindlessLevels[level].fetched, pbrt_sycl::int2{st.x, st.y})
+        .x();
+#else
     return pyramid[level].GetChannel(st, 0, wrapMode);
+#endif
 }
 
 template <>
 PBRT_CPU_GPU RGB MIPMap::Texel(int level, Point2i st) const {
     DCHECK(level >= 0 && level < pyramid.size());
+#ifdef __SYCL_DEVICE_ONLY__
+    DCHECK(bindlessLevels);
+    if (!RemapPixelCoords(&st, LevelResolution(level), wrapMode))
+        return RGB(0, 0, 0);
+    auto value = pbrt_sycl::ext::oneapi::experimental::fetch_image<pbrt_sycl::float4>(
+        bindlessLevels[level].fetched, pbrt_sycl::int2{st.x, st.y});
+    if (pyramid[level].NChannels() == 1)
+        return RGB(value.x(), value.x(), value.x());
+    return RGB(value.x(), value.y(), value.z());
+#else
     if (int nc = pyramid[level].NChannels(); nc == 3 || nc == 4)
         return RGB(pyramid[level].GetChannel(st, 0, wrapMode),
                    pyramid[level].GetChannel(st, 1, wrapMode),
@@ -223,6 +288,7 @@ PBRT_CPU_GPU RGB MIPMap::Texel(int level, Point2i st) const {
         Float v = pyramid[level].GetChannel(st, 0, wrapMode);
         return RGB(v, v, v);
     }
+#endif
 }
 
 template <typename T>
@@ -286,6 +352,14 @@ PBRT_CPU_GPU T MIPMap::Filter(Point2f st, Vector2f dst0, Vector2f dst1) const {
 template <>
 PBRT_CPU_GPU RGB MIPMap::Bilerp(int level, Point2f st) const {
     DCHECK(level >= 0 && level < pyramid.size());
+#ifdef __SYCL_DEVICE_ONLY__
+    DCHECK(bindlessLevels);
+    auto value =
+        SampleSYCLImageLevel(bindlessLevels[level], st, wrapMode, pyramid[level]);
+    if (pyramid[level].NChannels() == 1)
+        return RGB(value.x(), value.x(), value.x());
+    return RGB(value.x(), value.y(), value.z());
+#else
     if (int nc = pyramid[level].NChannels(); nc == 3 || nc == 4)
         return RGB(pyramid[level].BilerpChannel(st, 0, wrapMode),
                    pyramid[level].BilerpChannel(st, 1, wrapMode),
@@ -295,6 +369,7 @@ PBRT_CPU_GPU RGB MIPMap::Bilerp(int level, Point2f st) const {
         Float v = pyramid[level].BilerpChannel(st, 0, wrapMode);
         return RGB(v, v, v);
     }
+#endif
 }
 
 template <typename T>
@@ -351,7 +426,13 @@ PBRT_CPU_GPU T MIPMap::EWA(int level, Point2f st, Vector2f dst0, Vector2f dst1) 
 MIPMap *MIPMap::CreateFromFile(const std::string &filename,
                                const MIPMapFilterOptions &options, WrapMode wrapMode,
                                ColorEncoding encoding, Allocator alloc) {
-    ImageAndMetadata imageAndMetadata = Image::Read(filename, alloc, encoding);
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    Allocator imageAlloc(
+        Options->useGPU && Options->gpuBackend == GPUBackend::SYCL ? Allocator{} : alloc);
+#else
+    Allocator imageAlloc(alloc);
+#endif
+    ImageAndMetadata imageAndMetadata = Image::Read(filename, imageAlloc, encoding);
 
     Image &image = imageAndMetadata.image;
     if (image.NChannels() != 1) {
@@ -366,12 +447,12 @@ MIPMap *MIPMap::CreateFromFile(const std::string &filename,
                     if (image.GetChannels({x, y}, rgbaDesc)[3] != 1)
                         allOne = false;
             if (allOne)
-                image = image.SelectChannels(rgbDesc, alloc);
+                image = image.SelectChannels(rgbDesc, imageAlloc);
             else
-                image = image.SelectChannels(rgbaDesc, alloc);
+                image = image.SelectChannels(rgbaDesc, imageAlloc);
         } else {
             if (rgbDesc)
-                image = image.SelectChannels(rgbDesc, alloc);
+                image = image.SelectChannels(rgbDesc, imageAlloc);
             else
                 ErrorExit("%s: image doesn't have R, G, and B channels", filename);
         }
@@ -395,6 +476,22 @@ PBRT_CPU_GPU T MIPMap::Bilerp(int level, Point2f st) const {
 template <>
 PBRT_CPU_GPU Float MIPMap::Bilerp(int level, Point2f st) const {
     CHECK(level >= 0 && level < pyramid.size());
+#ifdef __SYCL_DEVICE_ONLY__
+    DCHECK(bindlessLevels);
+    auto value =
+        SampleSYCLImageLevel(bindlessLevels[level], st, wrapMode, pyramid[level]);
+    switch (pyramid[level].NChannels()) {
+    case 1:
+        return value.x();
+    case 3:
+        return (value.x() + value.y() + value.z()) / 3;
+    case 4:
+        return value.w();
+    default:
+        LOG_FATAL("Unexpected number of image channels: %d", pyramid[level].NChannels());
+        return 0;
+    }
+#else
     switch (pyramid[level].NChannels()) {
     case 1:
         return pyramid[level].BilerpChannel(st, 0, wrapMode);
@@ -409,6 +506,7 @@ PBRT_CPU_GPU Float MIPMap::Bilerp(int level, Point2f st) const {
         LOG_FATAL("Unexpected number of image channels: %d", pyramid[level].NChannels());
         return 0;
     }
+#endif
 }
 
 std::string MIPMap::ToString() const {

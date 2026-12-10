@@ -679,11 +679,13 @@ if (PBRT_BUILD_SYCL_BACKEND)
   set (PBRT_SYCL_SOURCE
     src/pbrt/gpu/sycl/aggregate.cpp
     src/pbrt/gpu/sycl/device.cpp
+    src/pbrt/gpu/sycl/image.cpp
     src/pbrt/gpu/sycl/memory.cpp
   )
   set (PBRT_SYCL_SOURCE_HEADERS
     src/pbrt/gpu/sycl/aggregate.h
     src/pbrt/gpu/sycl/device.h
+    src/pbrt/gpu/sycl/image.h
     src/pbrt/gpu/sycl/memory.h
   )
 endif ()
@@ -947,6 +949,7 @@ if (PBRT_BUILD_SYCL_BACKEND)
   set_source_files_properties (
     src/pbrt/gpu/sycl/aggregate.cpp
     src/pbrt/gpu/sycl/device.cpp
+    src/pbrt/gpu/sycl/image.cpp
     src/pbrt/gpu/sycl/memory.cpp
     src/pbrt/wavefront/camera.cpp
     src/pbrt/wavefront/film.cpp

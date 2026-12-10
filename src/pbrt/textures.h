@@ -538,19 +538,23 @@ class ImageTextureBase {
         std::unique_lock<std::mutex> lock(textureCacheMutex);
         if (auto iter = textureCache.find(texInfo); iter != textureCache.end()) {
             mipmap = iter->second;
-            return;
+        } else {
+            lock.unlock();
+
+            // Create _MIPMap_ for _filename_ and add to texture cache
+            mipmap =
+                MIPMap::CreateFromFile(filename, filterOptions, wrapMode, encoding, alloc);
+            lock.lock();
+            auto [entry, inserted] = textureCache.emplace(texInfo, mipmap);
+            if (!inserted) {
+                alloc.delete_object(mipmap);
+                mipmap = entry->second;
+            }
         }
         lock.unlock();
-
-        // Create _MIPMap_ for _filename_ and add to texture cache
-        mipmap =
-            MIPMap::CreateFromFile(filename, filterOptions, wrapMode, encoding, alloc);
-        lock.lock();
-        // This is actually ok, but if it hits, it means we've wastefully
-        // loaded this texture. (Note that in that case, should just return
-        // the one that's already in there and not replace it.)
-        CHECK(textureCache.find(texInfo) == textureCache.end());
-        textureCache[texInfo] = mipmap;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+        mipmap->InitializeSYCLImages();
+#endif
     }
 
     static void ClearCache() { textureCache.clear(); }
@@ -1239,22 +1243,15 @@ class BasicTextureEvaluator {
     PBRT_CPU_GPU
     bool CanEvaluate(std::initializer_list<FloatTexture> ftex,
                      std::initializer_list<SpectrumTexture> stex) const {
-        // Including image evaluation in the SYCL basic kernel can corrupt indirect paths.
         // Return _false_ if any _FloatTexture_s cannot be evaluated
         for (FloatTexture f : ftex)
-            if (f && !f.Is<FloatConstantTexture>() &&
-#ifndef PBRT_BUILD_SYCL_BACKEND
-                !f.Is<FloatImageTexture>() &&
-#endif
+            if (f && !f.Is<FloatConstantTexture>() && !f.Is<FloatImageTexture>() &&
                 !f.Is<GPUFloatPtexTexture>() && !f.Is<GPUFloatImageTexture>())
                 return false;
 
         // Return _false_ if any _SpectrumTexture_s cannot be evaluated
         for (SpectrumTexture s : stex)
-            if (s && !s.Is<SpectrumConstantTexture>() &&
-#ifndef PBRT_BUILD_SYCL_BACKEND
-                !s.Is<SpectrumImageTexture>() &&
-#endif
+            if (s && !s.Is<SpectrumConstantTexture>() && !s.Is<SpectrumImageTexture>() &&
                 !s.Is<GPUSpectrumPtexTexture>() && !s.Is<GPUSpectrumImageTexture>())
                 return false;
 
@@ -1265,10 +1262,8 @@ class BasicTextureEvaluator {
     Float operator()(FloatTexture tex, TextureEvalContext ctx) {
         if (tex.Is<FloatConstantTexture>())
             return tex.Cast<FloatConstantTexture>()->Evaluate(ctx);
-#ifndef PBRT_BUILD_SYCL_BACKEND
         else if (tex.Is<FloatImageTexture>())
             return tex.Cast<FloatImageTexture>()->Evaluate(ctx);
-#endif
         else if (tex.Is<GPUFloatImageTexture>())
             return tex.Cast<GPUFloatImageTexture>()->Evaluate(ctx);
         else if (tex.Is<GPUFloatPtexTexture>())
@@ -1285,10 +1280,8 @@ class BasicTextureEvaluator {
                                SampledWavelengths lambda) {
         if (tex.Is<SpectrumConstantTexture>())
             return tex.Cast<SpectrumConstantTexture>()->Evaluate(ctx, lambda);
-#ifndef PBRT_BUILD_SYCL_BACKEND
         else if (tex.Is<SpectrumImageTexture>())
             return tex.Cast<SpectrumImageTexture>()->Evaluate(ctx, lambda);
-#endif
         else if (tex.Is<GPUSpectrumImageTexture>())
             return tex.Cast<GPUSpectrumImageTexture>()->Evaluate(ctx, lambda);
         else if (tex.Is<GPUSpectrumPtexTexture>())
