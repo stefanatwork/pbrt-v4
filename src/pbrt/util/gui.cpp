@@ -8,6 +8,9 @@
 #ifdef PBRT_BUILD_GPU_RENDERER
 #include <pbrt/gpu/util.h>
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+#include <pbrt/gpu/sycl/memory.h>
+#endif
 #include <pbrt/util/error.h>
 #include <pbrt/util/image.h>
 #include <pbrt/util/parallel.h>
@@ -255,10 +258,16 @@ GUI::GUI(std::string title, Vector2i resolution, Bounds3f sceneBounds)
         LOG_FATAL("gladLoadGLLoader failed");
 
 #ifdef PBRT_BUILD_GPU_RENDERER
-    if (Options->useGPU)
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::OptiX)
         cudaFramebuffer = new CUDAOutputBuffer<RGB>(resolution.x, resolution.y);
     else
 #endif  // PBRT_BUILD_GPU_RENDERER
+#ifdef PBRT_BUILD_SYCL_BACKEND
+        if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        cpuFramebuffer = Allocator(&SYCLTrackedMemoryResource::hostPinnedSingleton)
+                             .allocate_object<RGB>(resolution.x * resolution.y);
+    else
+#endif
         cpuFramebuffer = new RGB[resolution.x * resolution.y];
 }
 
@@ -266,7 +275,13 @@ GUI::~GUI() {
 #ifdef PBRT_BUILD_GPU_RENDERER
     delete cudaFramebuffer;
 #endif  // PBRT_BUILD_GPU_RENDERER
-    delete[] cpuFramebuffer;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+        Allocator(&SYCLTrackedMemoryResource::hostPinnedSingleton)
+            .deallocate_object(cpuFramebuffer, resolution.x * resolution.y);
+    else
+#endif
+        delete[] cpuFramebuffer;
 
     glfwDestroyWindow(window);
     glfwTerminate();
@@ -282,7 +297,7 @@ DisplayState GUI::RefreshDisplay() {
                             (float)height / (float)windowHeight};
 
 #ifdef PBRT_BUILD_GPU_RENDERER
-    if (Options->useGPU)
+    if (cudaFramebuffer)
         cudaFramebuffer->Draw(width, height);
     else
 #endif  // PBRT_BUILD_GPU_RENDERER

@@ -18,17 +18,7 @@ void WavefrontPathIntegrator::UpdateFilm() {
     Bounds2i pixelBounds = filmPtr->PixelBounds();
 #if defined(PBRT_SYCL_KERNELS_ENABLED)
     if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
-        bool isRGBFilm = filmPtr->Is<RGBFilm>();
-        bool isSpectralFilm = filmPtr->Is<SpectralFilm>();
-        if (!isRGBFilm && !isSpectralFilm)
-            LOG_FATAL("SYCL film-update kernel path currently supports only rgb and "
-                      "spectral film.");
-        if (initVisibleSurface)
-            LOG_FATAL("SYCL film-update kernel path does not support visible-surface buffers.");
-
-        RGBFilm *rgbFilm = isRGBFilm ? filmPtr->Cast<RGBFilm>() : nullptr;
-        SpectralFilm *spectralFilm =
-            isSpectralFilm ? filmPtr->Cast<SpectralFilm>() : nullptr;
+        Film filmLocal = film;
 
         SYCLParallelFor("Update film", maxQueueSizeLocal, [=](int pixelIndex) {
             Point2i pPixel = psState->pPixel[pixelIndex];
@@ -48,10 +38,13 @@ void WavefrontPathIntegrator::UpdateFilm() {
             Float filterWeight = psState->filterWeight[pixelIndex];
             if (!IsFinite(filterWeight))
                 filterWeight = 0;
-            if (rgbFilm)
-                rgbFilm->AddSample(pPixel, Lw, lambda, nullptr, filterWeight);
-            else
-                spectralFilm->AddSample(pPixel, Lw, lambda, nullptr, filterWeight);
+            VisibleSurface visibleSurface;
+            if (initVisibleSurface)
+                visibleSurface = psState->visibleSurface[pixelIndex];
+            Film pixelFilm = filmLocal;
+            pixelFilm.AddSample(pPixel, Lw, lambda,
+                                initVisibleSurface ? &visibleSurface : nullptr,
+                                filterWeight);
         });
         return;
     }

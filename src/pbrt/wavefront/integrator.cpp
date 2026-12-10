@@ -848,12 +848,10 @@ void WavefrontPathIntegrator::StopDisplayThread() {
 void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,
                                                         Float exposure, RGB *rgb) {
     Vector2i resolution = pixelBounds.Diagonal();
+    Film filmLocal = film;
+    Point2i pixelBoundsMin = film.PixelBounds().pMin;
 #if PBRT_HAVE_SYCL_HEADERS
     if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
-        if (!film.Is<RGBFilm>())
-            LOG_FATAL("SYCL framebuffer-update kernel path currently supports only rgb film.");
-        RGBFilm *rgbFilm = film.Cast<RGBFilm>();
-        Point2i pixelBoundsMin = film.PixelBounds().pMin;
         if (!SYCLIsInitialized())
             SYCLInit();
         auto &queue = GetSYCLQueue();
@@ -863,7 +861,7 @@ void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,
                                    int index = int(id[0]);
                                    Point2i p(index % resolution.x, index / resolution.x);
                                    rgb[index] =
-                                       exposure * rgbFilm->GetPixelRGB(p + pixelBoundsMin);
+                                       exposure * filmLocal.GetPixelRGB(p + pixelBoundsMin);
                                });
             queue.wait_and_throw();
         } catch (const std::exception &e) {
@@ -872,8 +870,6 @@ void WavefrontPathIntegrator::UpdateFramebufferFromFilm(Bounds2i pixelBounds,
         return;
     }
 #endif
-    Film filmLocal = film;
-    Point2i pixelBoundsMin = film.PixelBounds().pMin;
 #if defined(PBRT_SYCL_KERNELS_ENABLED)
     pbrt::ParallelFor(0, resolution.x * resolution.y, [=](int index) {
         Point2i p(index % resolution.x, index / resolution.x);

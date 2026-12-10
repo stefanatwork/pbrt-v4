@@ -9,6 +9,7 @@ if (NOT EXISTS "${PBRT_OPTIX_PATH}/include/optix.h")
 endif ()
 
 include (ExternalProject)
+option (PBRT_DUAL_TEST_SYCL_GPU "Enable SYCL GPU integration tests" OFF)
 set (PBRT_DUAL_BUILD_JOBS 8 CACHE STRING "Parallel compilation jobs per backend")
 set (PBRT_DUAL_BACKEND_CMAKE_ARGS "" CACHE STRING "Additional CMake arguments for both backend builds")
 set (PBRT_RGB_TO_SPECTRUM_TABLE_DIR "${CMAKE_CURRENT_BINARY_DIR}" CACHE PATH
@@ -35,6 +36,10 @@ set (backend_args
 
 foreach (backend optix sycl)
   set (backend_dir "${CMAKE_CURRENT_BINARY_DIR}/${backend}")
+  set (backend_targets pbrt_exe)
+  if (backend STREQUAL "sycl" AND PBRT_DUAL_TEST_SYCL_GPU)
+    list (APPEND backend_targets imgtool)
+  endif ()
   if (PBRT_USE_PREGENERATED_RGB_TO_SPECTRUM_TABLES)
     foreach (space srgb dci_p3 rec2020 aces)
       set (table "${PBRT_RGB_TO_SPECTRUM_TABLE_DIR}/rgbspectrum_${space}.cpp")
@@ -74,7 +79,7 @@ foreach (backend optix sycl)
     BUILD_COMMAND
       "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}" -B "${backend_dir}"
         -G "${CMAKE_GENERATOR}" ${backend_args} ${gpu_args}
-      COMMAND "${CMAKE_COMMAND}" --build "${backend_dir}" --target pbrt_exe
+      COMMAND "${CMAKE_COMMAND}" --build "${backend_dir}" --target ${backend_targets}
         --parallel "${PBRT_DUAL_BUILD_JOBS}"
     BUILD_ALWAYS TRUE
     BUILD_BYPRODUCTS "${PBRT_BACKEND_OUTPUT_DIR}/libpbrt_backend_${backend}.so"
@@ -102,7 +107,6 @@ set_tests_properties (dual-backend-invalid PROPERTIES WILL_FAIL TRUE)
 add_test (NAME dual-backend-missing-value COMMAND pbrt_exe --gpu-backend)
 set_tests_properties (dual-backend-missing-value PROPERTIES WILL_FAIL TRUE)
 
-option (PBRT_DUAL_TEST_SYCL_GPU "Enable SYCL GPU integration tests" OFF)
 if (PBRT_DUAL_TEST_SYCL_GPU)
   add_test (NAME dual-backend-sycl-halton-instanced-medium
             COMMAND pbrt_exe --gpu --gpu-backend sycl --gpu-device 0 --nthreads 8
@@ -146,6 +150,11 @@ if (PBRT_DUAL_TEST_SYCL_GPU)
             COMMAND "${PBRT_SYCL_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-instances.py"
                     "$<TARGET_FILE:pbrt_exe>" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties (dual-backend-sycl-instances PROPERTIES TIMEOUT 10800 RUN_SERIAL TRUE)
+  add_test (NAME dual-backend-sycl-film
+            COMMAND "${PBRT_SYCL_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-film.py"
+                    "$<TARGET_FILE:pbrt_exe>" "${CMAKE_CURRENT_BINARY_DIR}/sycl/imgtool"
+                    "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties (dual-backend-sycl-film PROPERTIES TIMEOUT 10800 RUN_SERIAL TRUE)
   add_test (NAME dual-backend-sycl-bilinear
             COMMAND "${PBRT_SYCL_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/sycl-bilinear.py"
                     "$<TARGET_FILE:pbrt_exe>" "${CMAKE_CURRENT_BINARY_DIR}")
