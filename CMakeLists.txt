@@ -1060,6 +1060,12 @@ endif ()
 target_compile_options (pbrt_lib PUBLIC ${PBRT_CXX_FLAGS})
 
 target_link_libraries (pbrt_lib PRIVATE OpenEXR::OpenEXR pbrt_warnings pbrt_opt $<$<BOOL:PBRT_CUDA_ENABLED>:cuda_build_configuration>)
+if (PBRT_BUILD_SYCL_BACKEND AND EMBREE_TASKING_SYSTEM STREQUAL "TBB")
+  find_package (TBB CONFIG REQUIRED COMPONENTS tbb)
+  target_link_libraries (pbrt_lib PRIVATE TBB::tbb)
+  set_property (SOURCE src/pbrt/pbrt.cpp APPEND PROPERTY
+                COMPILE_DEFINITIONS PBRT_SYCL_EMBREE_TBB)
+endif ()
 
 add_sanitizers (pbrt_lib)
 

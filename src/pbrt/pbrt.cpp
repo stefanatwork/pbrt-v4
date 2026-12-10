@@ -32,11 +32,30 @@
 
 #include <stdlib.h>
 
+#ifdef PBRT_SYCL_EMBREE_TBB
+#include <tbb/global_control.h>
+#endif
+
 #ifdef PBRT_IS_WINDOWS
 #include <Windows.h>
 #endif  // PBRT_IS_WINDOWS
 
 namespace pbrt {
+
+#ifdef PBRT_SYCL_EMBREE_TBB
+namespace {
+class EmbreeSchedulerLifetime {
+  public:
+    ~EmbreeSchedulerLifetime() {
+        if (!tbb::finalize(scheduler, std::nothrow))
+            LOG_FATAL("Unable to shut down the Embree TBB scheduler.");
+    }
+
+  private:
+    tbb::task_scheduler_handle scheduler{tbb::attach{}};
+};
+}  // namespace
+#endif
 
 #ifdef PBRT_IS_WINDOWS
 static LONG WINAPI handleExceptions(PEXCEPTION_POINTERS info) {
@@ -63,6 +82,10 @@ static LONG WINAPI handleExceptions(PEXCEPTION_POINTERS info) {
 
 // API Function Definitions
 void InitPBRT(const PBRTOptions &opt) {
+#ifdef PBRT_SYCL_EMBREE_TBB
+    // Outlive the GPU runtime's arenas and join workers before TCM can be unloaded.
+    static EmbreeSchedulerLifetime schedulerLifetime;
+#endif
     Options = new PBRTOptions(opt);
     // API Initialization
 
