@@ -659,6 +659,14 @@ void Image::CopyRectOut(const Bounds2i &extent, pstd::span<float> buf,
     CHECK_GE(buf.size(), extent.Area() * NChannels());
 
     auto bufIter = buf.begin();
+    if ((wrapMode.wrap[0] == WrapMode::Black || wrapMode.wrap[1] == WrapMode::Black) &&
+        Intersect(extent, Bounds2i({0, 0}, resolution)) != extent) {
+        for (Point2i p : extent)
+            for (int c = 0; c < NChannels(); ++c)
+                *bufIter++ = GetChannel(p, c, wrapMode);
+        return;
+    }
+
     switch (format) {
     case PixelFormat::U256:
         if (Intersect(extent, Bounds2i({0, 0}, resolution)) == extent) {

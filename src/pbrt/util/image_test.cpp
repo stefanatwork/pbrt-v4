@@ -258,6 +258,31 @@ TEST(Image, CopyRectOut) {
     }
 }
 
+TEST(Image, CopyRectOutBlackWrap) {
+    Point2i res(3, 2);
+    Bounds2i extent({-2, -1}, {5, 4});
+    for (auto format : {PixelFormat::U256, PixelFormat::Half, PixelFormat::Float}) {
+        Image image(format, res, {"R", "G", "B", "A"}, ColorEncoding::sRGB);
+        for (Point2i p : Bounds2i({0, 0}, res))
+            for (int c = 0; c < image.NChannels(); ++c)
+                image.SetChannel(p, c, 0.5f);
+        for (WrapMode2D wrap :
+             {WrapMode2D(WrapMode::Black), WrapMode2D(WrapMode::Black, WrapMode::Repeat),
+              WrapMode2D(WrapMode::Repeat, WrapMode::Black)}) {
+            std::vector<float> buf(extent.Area() * image.NChannels());
+            image.CopyRectOut(extent, pstd::MakeSpan(buf), wrap);
+            auto iter = buf.begin();
+            for (Point2i p : extent) {
+                bool black =
+                    (wrap.wrap[0] == WrapMode::Black && (p.x < 0 || p.x >= res.x)) ||
+                    (wrap.wrap[1] == WrapMode::Black && (p.y < 0 || p.y >= res.y));
+                for (int c = 0; c < image.NChannels(); ++c)
+                    EXPECT_EQ(*iter++, black ? 0 : image.GetChannel({0, 0}, c));
+            }
+        }
+    }
+}
+
 TEST(Image, CopyRectIn) {
     Point2i res(17, 32);
     RNG rng;
