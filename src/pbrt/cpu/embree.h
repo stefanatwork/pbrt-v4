@@ -27,6 +27,14 @@
 namespace pbrt {
 
 #if defined(PBRT_BUILD_SYCL_BACKEND)
+struct SyclTriangleFilterData {
+    const TriangleMesh *mesh = nullptr;
+    int triangleIndex = -1;
+    int primitiveCount = 0;
+    const FloatTexture *alphaTextures = nullptr;
+    const bool *activeTriangles = nullptr;
+};
+
 // GPU-accessible hit info for a single Embree geometry (one per geomID).
 // For native triangle geometries this lets the SYCL hit-processing kernel
 // reconstruct the full SurfaceInteraction without re-traversing the CPU BVH.
@@ -100,6 +108,9 @@ class EmbreeAccelerationStructure {
   private:
 #if defined(PBRT_BUILD_SYCL_BACKEND)
     EmbreeAccelerationStructure(const std::vector<Primitive> &prims, RTCDevice device);
+    void ConfigureSYCLTriangleFilter(RTCGeometry geometry, const TriangleMesh *mesh,
+                                     const std::vector<Primitive> &triangles,
+                                     int triangleIndex = -1);
 #endif
     struct MeshGroup {
         const TriangleMesh *mesh = nullptr;

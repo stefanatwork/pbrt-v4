@@ -52,7 +52,7 @@ inline PBRT_CPU_GPU void EnqueueWorkAfterIntersection(
     RayWorkItem r, Medium rayMedium, float tMax, SurfaceInteraction intr,
     MediumSampleQueue *mediumSampleQueue, RayQueue *nextRayQueue,
     HitAreaLightQueue *hitAreaLightQueue, MaterialEvalQueue *basicEvalMaterialQueue,
-    MaterialEvalQueue *universalEvalMaterialQueue) {
+    MaterialEvalQueue *universalEvalMaterialQueue, bool aggregateQueuePushes = true) {
     MediumInterface mediumInterface =
         intr.mediumInterface ? *intr.mediumInterface : MediumInterface(rayMedium);
 
@@ -113,9 +113,15 @@ inline PBRT_CPU_GPU void EnqueueWorkAfterIntersection(
         PBRT_DBG("Ray hit an area light: adding to hitAreaLightQueue pixel index %d\n",
                  r.pixelIndex);
         // TODO: intr.wo == -ray.d?
-        hitAreaLightQueue->PushAggregated(HitAreaLightWorkItem{
-            intr.areaLight, intr.p(), intr.n, intr.uv, intr.wo, r.lambda, r.depth, r.beta,
-            r.r_u, r.r_l, r.prevIntrCtx, (int)r.specularBounce, r.pixelIndex});
+        HitAreaLightWorkItem item{intr.areaLight, intr.p(),      intr.n,
+                                  intr.uv,        intr.wo,       r.lambda,
+                                  r.depth,        r.beta,        r.r_u,
+                                  r.r_l,          r.prevIntrCtx, (int)r.specularBounce,
+                                  r.pixelIndex};
+        if (aggregateQueuePushes)
+            hitAreaLightQueue->PushAggregated(item);
+        else
+            hitAreaLightQueue->Push(item);
     }
 
     FloatTexture displacement = material.GetDisplacement();
@@ -153,7 +159,9 @@ inline PBRT_CPU_GPU void EnqueueWorkAfterIntersection(
                                                r.etaScale,
                                                mediumInterface};
         // Lanes may target different queues: aggregate the atomics per queue.
-        if (q == basicEvalMaterialQueue)
+        if (!aggregateQueuePushes)
+            q->Push(item);
+        else if (q == basicEvalMaterialQueue)
             basicEvalMaterialQueue->PushAggregated(item);
         else
             universalEvalMaterialQueue->PushAggregated(item);

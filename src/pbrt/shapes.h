@@ -69,22 +69,7 @@ struct ShapeSampleContext {
 
 // ShapeSampleContext Inline Methods
 PBRT_CPU_GPU inline Point3f ShapeSampleContext::OffsetRayOrigin(Vector3f w) const {
-    // Find vector _offset_ to corner of error bounds and compute initial _po_
-    Float d = Dot(Abs(n), pi.Error());
-    Vector3f offset = d * Vector3f(n);
-    if (Dot(w, n) < 0)
-        offset = -offset;
-    Point3f po = Point3f(pi) + offset;
-
-    // Round offset point _po_ away from _p_
-    for (int i = 0; i < 3; ++i) {
-        if (offset[i] > 0)
-            po[i] = NextFloatUp(po[i]);
-        else if (offset[i] < 0)
-            po[i] = NextFloatDown(po[i]);
-    }
-
-    return po;
+    return pbrt::OffsetRayOrigin(pi, n, w);
 }
 
 PBRT_CPU_GPU inline Point3f ShapeSampleContext::OffsetRayOrigin(Point3f pt) const {
@@ -1615,15 +1600,9 @@ PBRT_CPU_GPU inline DirectionCone Shape::NormalBounds() const {
 
 }  // namespace pbrt
 
-// Device-only stubs for out-of-line shapes that should never reach the
-// SYCL user-geometry callback (Triangle/BilinearPatch use native Embree
-// traversal; Curve is not GPU-supported).
+// Curve intersection is not yet available in SYCL device code.
 #ifdef __SYCL_DEVICE_ONLY__
 namespace pbrt {
-inline pstd::optional<ShapeIntersection> Triangle::Intersect(const Ray &, Float) const { return {}; }
-inline bool Triangle::IntersectP(const Ray &, Float) const { return false; }
-inline pstd::optional<ShapeIntersection> BilinearPatch::Intersect(const Ray &, Float) const { return {}; }
-inline bool BilinearPatch::IntersectP(const Ray &, Float) const { return false; }
 inline pstd::optional<ShapeIntersection> Curve::Intersect(const Ray &, Float) const { return {}; }
 inline bool Curve::IntersectP(const Ray &, Float) const { return false; }
 }  // namespace pbrt

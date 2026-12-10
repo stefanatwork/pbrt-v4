@@ -50,7 +50,33 @@ point_scene = output / "sycl-user-geometry-point.pbrt"
 point_scene.write_text(scene_text.replace(
     area_light, 'LightSource "point" "point3 from" [1.5 1.5 -1] "rgb I" [20 18 16]'))
 
-for name, scene_file in (("area", scene), ("point", point_scene)):
+empty_shadow_scene = output / "sycl-user-geometry-empty-shadow.pbrt"
+empty_shadow_scene.write_text(scene_text.replace(area_light, '''
+MakeNamedMedium "fog" "string type" ["homogeneous"]
+    "rgb sigma_a" [0 0 0] "rgb sigma_s" [0 0 0]
+MediumInterface "fog" ""
+LightSource "point" "point3 from" [1.5 1.5 -1] "rgb I" [0 0 0]
+'''))
+empty_shadow = pixels(render("empty-shadow", empty_shadow_scene, "sycl", 1))
+if not all(x == 0 for x in empty_shadow):
+    raise RuntimeError("empty-shadow: expected a black image with a zero-power light")
+print("Empty medium-shadow queue rendered successfully")
+
+medium_shadow_scene = output / "sycl-user-geometry-medium-shadow.pbrt"
+medium_shadow_scene.write_text(scene_text.replace(
+    'Integrator "path" "integer maxdepth" [3]',
+    'Integrator "volpath" "integer maxdepth" [2]').replace("WorldBegin", """WorldBegin
+AttributeBegin
+MakeNamedMedium "clear" "string type" ["homogeneous"]
+    "rgb sigma_a" [0 0 0] "rgb sigma_s" [0 0 0]
+MediumInterface "clear" ""
+Material "interface"
+Shape "sphere" "float radius" [1.3]
+AttributeEnd
+"""))
+
+for name, scene_file in (("medium-shadow", medium_shadow_scene),
+                         ("area", scene), ("point", point_scene)):
     cpu = pixels(render(name, scene_file, "cpu", 1))
     gpu_data = render(name, scene_file, "sycl", 1)
     if hashlib.sha256(gpu_data).digest() != hashlib.sha256(

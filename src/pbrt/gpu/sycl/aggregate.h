@@ -13,13 +13,10 @@
 
 #include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
 namespace pbrt {
-
-struct ShapeIntersection;
 
 class SyclAggregate : public WavefrontAggregate {
   public:
@@ -28,7 +25,7 @@ class SyclAggregate : public WavefrontAggregate {
                   const std::map<std::string, Medium> &media,
                   const std::map<std::string, pbrt::Material> &namedMaterials,
                   const std::vector<pbrt::Material> &materials, Allocator alloc);
-    ~SyclAggregate();
+    ~SyclAggregate() override;
 
     Bounds3f Bounds() const { return bounds; }
 
@@ -52,11 +49,6 @@ class SyclAggregate : public WavefrontAggregate {
   private:
     Primitive aggregate;
     Bounds3f bounds;
-    // Traversal waits for completion before releasing this lock.
-    mutable std::mutex closestHitBufferMutex;
-    mutable ShapeIntersection *closestUserHits = nullptr;
-    mutable int *closestUserHitValid = nullptr;
-    mutable int closestUserHitCapacity = 0;
 };
 
 }  // namespace pbrt

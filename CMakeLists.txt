@@ -953,6 +953,7 @@ if (PBRT_BUILD_SYCL_BACKEND)
     src/pbrt/wavefront/integrator.cpp
     src/pbrt/wavefront/media.cpp
     src/pbrt/wavefront/samples.cpp
+    src/pbrt/wavefront/subsurface.cpp
     src/pbrt/util/color.cpp
     src/pbrt/util/colorspace.cpp
     src/pbrt/util/spectrum.cpp

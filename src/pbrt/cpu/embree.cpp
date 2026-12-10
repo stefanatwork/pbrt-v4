@@ -392,8 +392,14 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
             indices[1] = 1;
             indices[2] = 2;
 
-            rtcSetGeometryUserData(rtcGeom, (void *)&geom);
-            rtcSetGeometryOccludedFilterFunction(rtcGeom, TriangleOccludedFilterFunc);
+            if (!useSYCL) {
+                rtcSetGeometryUserData(rtcGeom, (void *)&geom);
+                rtcSetGeometryOccludedFilterFunction(rtcGeom, TriangleOccludedFilterFunc);
+            }
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+            else
+                ConfigureSYCLTriangleFilter(rtcGeom, mesh, {geom.primitive}, triIdx);
+#endif
 
             geom.nativeTriangle = true;
 #if defined(PBRT_BUILD_SYCL_BACKEND)
@@ -570,16 +576,12 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                     childPrimitives = bvh->Primitives();
                 else
                     childPrimitives.push_back(instanceBase);
-                for (Primitive p : childPrimitives) {
-                    const auto *gp = p.CastOrNullptr<GeometricPrimitive>();
-                    if (!GetTriangleShape(p) || (gp && gp->GetAlphaTexture()))
-                        ErrorExit("SYCL instances currently support only unmasked triangles.");
-                }
                 auto child = std::unique_ptr<EmbreeAccelerationStructure>(
                     new EmbreeAccelerationStructure(childPrimitives, device));
                 childScene = child->scene;
                 syclFeatureMask =
                     RTCFeatureFlags(syclFeatureMask | child->syclFeatureMask);
+                syclHasUserGeometry |= child->syclHasUserGeometry;
                 childAccelerators[childScene] = child.get();
                 instanceAccelerators.push_back(std::move(child));
 #else
@@ -730,6 +732,10 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 rtcSetGeometryOccludedFilterFunction(rtcGeom, MeshTriangleFilterFunc);
             }
         }
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+        else
+            ConfigureSYCLTriangleFilter(rtcGeom, mesh, group.trianglePrimitives);
+#endif
 
 #if defined(PBRT_BUILD_SYCL_BACKEND)
         syclFeatureMask = RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_TRIANGLE);
@@ -740,6 +746,11 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         meshGeomEntries.push_back({geomID, gi});
     }
 
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    if (useSYCL && (syclFeatureMask & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS))
+        rtcSetSceneFlags(
+            scene, RTC_SCENE_FLAG_ROBUST | RTC_SCENE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS);
+#endif
     rtcCommitScene(scene);
 
 #if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
@@ -882,6 +893,47 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     }
 #endif
 }
+
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+void EmbreeAccelerationStructure::ConfigureSYCLTriangleFilter(
+    RTCGeometry geometry, const TriangleMesh *mesh,
+    const std::vector<Primitive> &triangles, int triangleIndex) {
+#if PBRT_HAVE_SYCL_HEADERS
+    bool needsFilter = false;
+    for (Primitive p : triangles) {
+        if (!p)
+            needsFilter = true;
+        else if (const auto *gp = p.CastOrNullptr<GeometricPrimitive>())
+            needsFilter |= bool(gp->GetAlphaTexture());
+    }
+    if (!needsFilter)
+        return;
+
+    auto &queue = GetSYCLQueue();
+    int count = int(triangles.size());
+    auto *data = pbrt_sycl::malloc_shared<SyclTriangleFilterData>(1, queue);
+    auto *alpha = pbrt_sycl::malloc_shared<FloatTexture>(count, queue);
+    auto *active = pbrt_sycl::malloc_shared<bool>(count, queue);
+    if (!data || !alpha || !active)
+        LOG_FATAL("Failed to allocate SYCL triangle alpha-filter metadata");
+    new (data) SyclTriangleFilterData{mesh, triangleIndex, count, alpha, active};
+    for (int i = 0; i < count; ++i) {
+        new (&alpha[i]) FloatTexture();
+        active[i] = bool(triangles[i]);
+        if (active[i])
+            if (const auto *gp = triangles[i].CastOrNullptr<GeometricPrimitive>())
+                alpha[i] = gp->GetAlphaTexture();
+    }
+    syclUserGeometryAllocations.push_back(data);
+    syclUserGeometryAllocations.push_back(alpha);
+    syclUserGeometryAllocations.push_back(active);
+    rtcSetGeometryUserData(geometry, data);
+    rtcSetGeometryEnableFilterFunctionFromArguments(geometry, true);
+    syclFeatureMask =
+        RTCFeatureFlags(syclFeatureMask | RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS);
+#endif
+}
+#endif
 
 EmbreeAccelerationStructure::~EmbreeAccelerationStructure() {
     if (scene) {

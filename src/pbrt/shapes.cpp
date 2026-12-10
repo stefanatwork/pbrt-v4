@@ -343,10 +343,8 @@ PBRT_CPU_GPU DirectionCone Triangle::NormalBounds() const {
     return DirectionCone(Vector3f(n));
 }
 
-// Device builds use the stubs at the end of shapes.h.
-#ifndef __SYCL_DEVICE_ONLY__
 PBRT_CPU_GPU pstd::optional<ShapeIntersection> Triangle::Intersect(const Ray &ray, Float tMax) const {
-#ifndef PBRT_IS_GPU_CODE
+#if !defined(PBRT_IS_GPU_CODE) && !defined(__SYCL_DEVICE_ONLY__)
     ++nTriTests;
 #endif
     // Get triangle vertices in _p0_, _p1_, and _p2_
@@ -360,17 +358,14 @@ PBRT_CPU_GPU pstd::optional<ShapeIntersection> Triangle::Intersect(const Ray &ra
         return {};
     SurfaceInteraction intr =
         InteractionFromIntersection(mesh, triIndex, *triIsect, ray.time, -ray.d);
-#ifndef PBRT_IS_GPU_CODE
+#if !defined(PBRT_IS_GPU_CODE) && !defined(__SYCL_DEVICE_ONLY__)
     ++nTriHits;
 #endif
     return ShapeIntersection{intr, triIsect->t};
 }
-#endif  // __SYCL_DEVICE_ONLY__
 
-// Device builds use the stubs at the end of shapes.h.
-#ifndef __SYCL_DEVICE_ONLY__
 PBRT_CPU_GPU bool Triangle::IntersectP(const Ray &ray, Float tMax) const {
-#ifndef PBRT_IS_GPU_CODE
+#if !defined(PBRT_IS_GPU_CODE) && !defined(__SYCL_DEVICE_ONLY__)
     ++nTriTests;
 #endif
     // Get triangle vertices in _p0_, _p1_, and _p2_
@@ -380,14 +375,13 @@ PBRT_CPU_GPU bool Triangle::IntersectP(const Ray &ray, Float tMax) const {
 
     pstd::optional<TriangleIntersection> isect = IntersectTriangle(ray, tMax, p0, p1, p2);
     if (isect) {
-#ifndef PBRT_IS_GPU_CODE
+#if !defined(PBRT_IS_GPU_CODE) && !defined(__SYCL_DEVICE_ONLY__)
         ++nTriHits;
 #endif
         return true;
     } else
         return false;
 }
-#endif  // __SYCL_DEVICE_ONLY__
 
 std::string Triangle::ToString() const {
     // Get triangle vertices in _p0_, _p1_, and _p2_
@@ -1206,8 +1200,6 @@ PBRT_CPU_GPU DirectionCone BilinearPatch::NormalBounds() const {
     return DirectionCone(n, Clamp(cosTheta, -1, 1));
 }
 
-// Device builds use the stubs at the end of shapes.h.
-#ifndef __SYCL_DEVICE_ONLY__
 PBRT_CPU_GPU pstd::optional<ShapeIntersection> BilinearPatch::Intersect(const Ray &ray,
                                                            Float tMax) const {
     const BilinearPatchMesh *mesh = GetMesh();
@@ -1224,10 +1216,7 @@ PBRT_CPU_GPU pstd::optional<ShapeIntersection> BilinearPatch::Intersect(const Ra
         InteractionFromIntersection(mesh, blpIndex, blpIsect->uv, ray.time, -ray.d);
     return ShapeIntersection{intr, blpIsect->t};
 }
-#endif  // __SYCL_DEVICE_ONLY__
 
-// Device builds use the stubs at the end of shapes.h.
-#ifndef __SYCL_DEVICE_ONLY__
 PBRT_CPU_GPU bool BilinearPatch::IntersectP(const Ray &ray, Float tMax) const {
     const BilinearPatchMesh *mesh = GetMesh();
     // Get bilinear patch vertices in _p00_, _p01_, _p10_, and _p11_
@@ -1237,7 +1226,6 @@ PBRT_CPU_GPU bool BilinearPatch::IntersectP(const Ray &ray, Float tMax) const {
 
     return IntersectBilinearPatch(ray, tMax, p00, p10, p01, p11).has_value();
 }
-#endif  // __SYCL_DEVICE_ONLY__
 
 PBRT_CPU_GPU pstd::optional<ShapeSample> BilinearPatch::Sample(Point2f u) const {
     const BilinearPatchMesh *mesh = GetMesh();

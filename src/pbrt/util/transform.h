@@ -130,6 +130,10 @@ class Transform {
     SurfaceInteraction ApplyInverse(const SurfaceInteraction &in) const;
 
     PBRT_CPU_GPU
+#ifdef __SYCL_DEVICE_ONLY__
+    // Out-of-line calls from traversal callbacks can lose the private point argument.
+    __attribute__((always_inline))
+#endif
     Point3fi operator()(const Point3fi &p) const {
         Float x = Float(p.x), y = Float(p.y), z = Float(p.z);
         // Compute transformed coordinates from point _(x, y, z)_
