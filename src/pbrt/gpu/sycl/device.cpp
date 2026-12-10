@@ -103,10 +103,13 @@ void SYCLInit() {
 
         const pbrt_sycl::device &d = devices[selected];
         pbrt_sycl::context context(d);
-        gSYCLQueue = pbrt_sycl::queue(context, d, [](pbrt_sycl::exception_list exceptions) {
-            for (const auto &e : exceptions)
-                std::rethrow_exception(e);
-        });
+        gSYCLQueue = pbrt_sycl::queue(
+            context, d,
+            [](pbrt_sycl::exception_list exceptions) {
+                for (const auto &e : exceptions)
+                    std::rethrow_exception(e);
+            },
+            pbrt_sycl::property::queue::in_order{});
 
         gSYCLDeviceDescription = StringPrintf(
             "%s (%s)", d.get_info<pbrt_sycl::info::device::name>().c_str(),
