@@ -156,7 +156,13 @@ void InitPBRT(const PBRTOptions &opt) {
         Allocator alloc(bufferResource);
         ColorEncoding::Init(alloc);
         Spectra::Init(alloc);
-        RGBToSpectrumTable::Init(alloc);
+        pstd::pmr::memory_resource *tableResource = bufferResource;
+#ifdef PBRT_BUILD_SYCL_BACKEND
+        if (Options->gpuBackend == GPUBackend::SYCL)
+            tableResource = new pstd::pmr::monotonic_buffer_resource(
+                1024 * 1024, &SYCLTrackedMemoryResource::deviceReadOnlySingleton);
+#endif
+        RGBToSpectrumTable::Init(Allocator(tableResource));
 
         RGBColorSpace::Init(alloc);
         Triangle::Init(alloc);

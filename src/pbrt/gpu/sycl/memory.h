@@ -20,7 +20,9 @@ class SYCLTrackedMemoryResource : public pstd::pmr::memory_resource {
     // memory; PBRT_SYCL_USM_KIND=host selects host-pinned USM instead (accessed
     // over PCIe, much slower). hostPinned forces host USM for data that the CPU
     // reads frequently while rendering.
-    explicit SYCLTrackedMemoryResource(bool hostPinned = false) : hostPinned(hostPinned) {}
+    explicit SYCLTrackedMemoryResource(bool hostPinned = false,
+                                       bool deviceReadOnly = false)
+        : hostPinned(hostPinned), deviceReadOnly(deviceReadOnly) {}
 
     void *do_allocate(size_t size, size_t alignment);
     void do_deallocate(void *p, size_t bytes, size_t alignment);
@@ -36,6 +38,7 @@ class SYCLTrackedMemoryResource : public pstd::pmr::memory_resource {
 
     static SYCLTrackedMemoryResource singleton;
     static SYCLTrackedMemoryResource hostPinnedSingleton;
+    static SYCLTrackedMemoryResource deviceReadOnlySingleton;
 
   private:
     struct AllocationInfo {
@@ -45,6 +48,7 @@ class SYCLTrackedMemoryResource : public pstd::pmr::memory_resource {
     };
 
     bool hostPinned = false;
+    bool deviceReadOnly = false;
 
     mutable std::mutex mutex;
     std::atomic<size_t> bytesAllocated{};

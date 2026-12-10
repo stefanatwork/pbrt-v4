@@ -5,6 +5,7 @@
 #include <pbrt/gpu/sycl/memory.h>
 #include <pbrt/gpu/sycl/device.h>
 #include <pbrt/options.h>
+#include <pbrt/util/error.h>
 #include <pbrt/util/log.h>
 
 #include <cstdlib>
@@ -32,8 +33,28 @@ void *SYCLTrackedMemoryResource::do_allocate(size_t size, size_t alignment) {
             return kind && std::string(kind) == "host";
         }();
         isShared = !hostPinned && !forceHost;
-        ptr = isShared ? pbrt_sycl::aligned_alloc_shared(alignment, size, GetSYCLQueue())
-                       : pbrt_sycl::aligned_alloc_host(alignment, size, GetSYCLQueue());
+        if (deviceReadOnly) {
+#if defined(SYCL_EXT_ONEAPI_USM_DEVICE_READ_ONLY)
+            pbrt_sycl::property_list properties{
+                pbrt_sycl::ext::oneapi::property::usm::device_read_only{}};
+            ptr = isShared ? pbrt_sycl::aligned_alloc_shared(alignment, size,
+                                                             GetSYCLQueue(), properties)
+                           : pbrt_sycl::aligned_alloc_host(alignment, size,
+                                                           GetSYCLQueue(), properties);
+#else
+            static const bool warned = [] {
+                Warning("SYCL device-read-only USM is unavailable; using ordinary USM.");
+                return true;
+            }();
+            (void)warned;
+            ptr = isShared ? pbrt_sycl::aligned_alloc_shared(alignment, size, GetSYCLQueue())
+                           : pbrt_sycl::aligned_alloc_host(alignment, size, GetSYCLQueue());
+#endif
+        } else {
+            ptr = isShared
+                      ? pbrt_sycl::aligned_alloc_shared(alignment, size, GetSYCLQueue())
+                      : pbrt_sycl::aligned_alloc_host(alignment, size, GetSYCLQueue());
+        }
         usedSYCLUSM = (ptr != nullptr);
     }
 #endif
@@ -111,5 +132,6 @@ void SYCLTrackedMemoryResource::PrefetchToGPU() const {
 
 SYCLTrackedMemoryResource SYCLTrackedMemoryResource::singleton;
 SYCLTrackedMemoryResource SYCLTrackedMemoryResource::hostPinnedSingleton(true);
+SYCLTrackedMemoryResource SYCLTrackedMemoryResource::deviceReadOnlySingleton(false, true);
 
 }  // namespace pbrt

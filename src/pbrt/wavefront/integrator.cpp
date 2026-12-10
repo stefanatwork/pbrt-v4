@@ -367,8 +367,10 @@ Float WavefrontPathIntegrator::Render() {
         PrefetchGPUAllocations();
 #endif  // PBRT_BUILD_GPU_RENDERER
 #ifdef PBRT_BUILD_SYCL_BACKEND
-    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL)
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
         SYCLTrackedMemoryResource::singleton.PrefetchToGPU();
+        SYCLTrackedMemoryResource::deviceReadOnlySingleton.PrefetchToGPU();
+    }
 #endif
 
     // Launch thread to copy image for display server, if enabled
