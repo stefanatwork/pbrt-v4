@@ -27,6 +27,113 @@
 
 using namespace pbrt;
 
+TEST(EmbreeMotion, AnimatedInstances) {
+    Transform identity;
+    TriangleMesh mesh(
+        identity, false, {0, 1, 2, 3, 4, 5},
+        {{-2, -2, 0}, {2, -2, 0}, {0, 2, 0}, {-2, -2, 1}, {2, -2, 1}, {0, 2, 1}}, {}, {},
+        {}, {}, Allocator());
+    auto triangles = Triangle::CreateTriangles(&mesh, Allocator());
+    DiffuseMaterial frontMaterial(nullptr, nullptr, nullptr);
+    DiffuseMaterial backMaterial(nullptr, nullptr, nullptr);
+    MediumInterface medium;
+    FloatConstantTexture transparent(0);
+    GeometricPrimitive front(triangles[0], &frontMaterial, nullptr, medium, &transparent);
+    SimplePrimitive back(triangles[1], &backMaterial);
+    BVHAggregate child({Primitive(&front), Primitive(&back)});
+
+    Transform start = Translate(Vector3f(-2, 0, 3)) * RotateZ(-35) * Scale(1, 2, 1);
+    Transform end = Translate(Vector3f(2, 1, 4)) * RotateZ(45) * Scale(2, 1, 1);
+    AnimatedTransform motion(start, 0, end, 1);
+    AnimatedPrimitive moving(&child, motion);
+    SimplePrimitive other(triangles[1], &frontMaterial);
+    Transform offset = Translate(Vector3f(12, 0, 0));
+    AnimatedTransform otherMotion(offset * start, 0, offset * end, 1);
+    AnimatedPrimitive otherMoving(&other, otherMotion);
+    std::vector<Primitive> prims = {Primitive(&moving), Primitive(&otherMoving)};
+    BVHAggregate bvh(prims);
+    EmbreeAggregate embree(prims);
+
+    for (Float time : {-1.f, 0.f, .2f, .5f, .8f, 1.f, 2.f}) {
+        Point3f center = motion.Interpolate(time)(Point3f(0, 0, 0));
+        Ray ray(Point3f(center.x, center.y, 0), Vector3f(0, 0, 1), time);
+        auto expected = bvh.Intersect(ray, 10);
+        auto actual = embree.Intersect(ray, 10);
+        ASSERT_TRUE(expected.has_value());
+        ASSERT_TRUE(actual.has_value());
+        EXPECT_NEAR(actual->tHit, expected->tHit, 1e-4f);
+        EXPECT_EQ(actual->intr.material, Material(&backMaterial));
+        EXPECT_EQ(embree.IntersectP(ray, expected->tHit - .1f),
+                  bvh.IntersectP(ray, expected->tHit - .1f));
+        EXPECT_TRUE(embree.IntersectP(ray, 10));
+        EXPECT_FALSE(embree.IntersectP(
+            Ray(Point3f(center.x + 30, center.y, 0), Vector3f(0, 0, 1), time), 10));
+
+        Point3f otherCenter = otherMotion.Interpolate(time)(Point3f(0, 0, 0));
+        Ray otherRay(Point3f(otherCenter.x, otherCenter.y, 0), Vector3f(0, 0, 1), time);
+        auto otherHit = embree.Intersect(otherRay, 10);
+        ASSERT_TRUE(otherHit.has_value());
+        EXPECT_EQ(otherHit->intr.material, Material(&frontMaterial));
+        EXPECT_TRUE(embree.IntersectP(otherRay, 10));
+    }
+
+    // pbrt clamps animation outside its range; Embree's time ranges can hide it.
+    AnimatedTransform partial(start, .25f, end, .75f);
+    AnimatedPrimitive partialMoving(&child, partial);
+    EmbreeAggregate partialEmbree({Primitive(&partialMoving)});
+    for (Float time : {0.f, .5f, 1.f}) {
+        Point3f center = partial.Interpolate(time)(Point3f(0, 0, 0));
+        Ray ray(Point3f(center.x, center.y, 0), Vector3f(0, 0, 1), time);
+        auto expected = partialMoving.Intersect(ray, 10);
+        auto actual = partialEmbree.Intersect(ray, 10);
+        ASSERT_TRUE(expected.has_value());
+        ASSERT_TRUE(actual.has_value());
+        EXPECT_NEAR(actual->tHit, expected->tHit, 1e-4f);
+        EXPECT_EQ(partialEmbree.IntersectP(ray, 10), partialMoving.IntersectP(ray, 10));
+    }
+}
+
+TEST(EmbreeMotion, NestedAndShearedAnimations) {
+    Transform identity;
+    Sphere sphere(&identity, &identity, false, 1, -1, 1, 360);
+    SimplePrimitive base(&sphere, nullptr);
+    AnimatedTransform innerMotion(Translate(Vector3f(-1, 0, 0)), 0,
+                                  Translate(Vector3f(1, 0, 0)), 1);
+    AnimatedPrimitive inner(&base, innerMotion);
+    AnimatedTransform outerMotion(Translate(Vector3f(0, 0, 4)), 0,
+                                  Translate(Vector3f(0, 1, 5)), 1);
+    AnimatedPrimitive outer(&inner, outerMotion);
+    EmbreeAggregate embree({Primitive(&outer)});
+    for (Float time : {0.f, .5f, 1.f}) {
+        Point3f center = outerMotion.Interpolate(time)(
+            innerMotion.Interpolate(time)(Point3f(0, 0, 0)));
+        Ray ray(Point3f(center.x, center.y, 0), Vector3f(0, 0, 1), time);
+        auto expected = outer.Intersect(ray, 10);
+        auto actual = embree.Intersect(ray, 10);
+        ASSERT_TRUE(expected.has_value());
+        ASSERT_TRUE(actual.has_value());
+        EXPECT_NEAR(actual->tHit, expected->tHit, 1e-4f);
+        EXPECT_EQ(embree.IntersectP(ray, 10), outer.IntersectP(ray, 10));
+    }
+
+    SquareMatrix<4> shear;
+    shear[1][0] = .4f;
+    AnimatedTransform sheared(Translate(Vector3f(-1, 0, 4)) * Transform(shear), 0,
+                              Translate(Vector3f(1, 0, 4)) * Transform(shear), 1);
+    AnimatedPrimitive movingShear(&base, sheared);
+    EmbreeAggregate shearedEmbree({Primitive(&movingShear)});
+    for (Float time : {0.f, .5f, 1.f}) {
+        Point3f center = sheared.Interpolate(time)(Point3f(0, 0, 0));
+        Ray ray(Point3f(center.x, center.y, 0), Vector3f(0, 0, 1), time);
+        auto expected = movingShear.Intersect(ray, 10);
+        auto actual = shearedEmbree.Intersect(ray, 10);
+        ASSERT_TRUE(expected.has_value());
+        ASSERT_TRUE(actual.has_value());
+        EXPECT_NEAR(actual->tHit, expected->tHit, 1e-4f);
+        EXPECT_EQ(shearedEmbree.IntersectP(ray, 10), movingShear.IntersectP(ray, 10));
+    }
+}
+
 TEST(EmbreeCurves, GroupedHitsAndAlpha) {
     Transform identity;
     Normal3f normals[] = {{0, 0, 1}, {0, 0, 1}};

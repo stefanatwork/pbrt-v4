@@ -122,6 +122,10 @@ class AnimatedPrimitive {
     AnimatedPrimitive(Primitive primitive, const AnimatedTransform &renderFromPrimitive);
     pstd::optional<ShapeIntersection> Intersect(const Ray &r, Float tMax) const;
     bool IntersectP(const Ray &r, Float tMax) const;
+    const Primitive &GetPrimitive() const { return primitive; }
+    const AnimatedTransform &GetRenderFromPrimitive() const {
+        return renderFromPrimitive;
+    }
 
   private:
     // AnimatedPrimitive Private Members

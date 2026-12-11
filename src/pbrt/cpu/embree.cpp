@@ -198,6 +198,14 @@ static void UserPrimitiveIntersectFunc(const RTCIntersectFunctionNArguments *arg
     rayhit->ray.tfar = si->tHit;
     rayhit->hit.geomID = args->geomID;
     rayhit->hit.primID = args->primID;
+    if (args->context) {
+        for (int level = 0; level < RTC_MAX_INSTANCE_LEVEL_COUNT; ++level) {
+            rayhit->hit.instID[level] = args->context->instID[level];
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+            rayhit->hit.instPrimID[level] = args->context->instPrimID[level];
+#endif
+        }
+    }
     rayhit->hit.Ng_x = si->intr.n.x;
     rayhit->hit.Ng_y = si->intr.n.y;
     rayhit->hit.Ng_z = si->intr.n.z;
@@ -259,17 +267,13 @@ void EmbreeAccelerationStructure::MeshTriangleFilterFunc(
 }
 
 // EmbreeAccelerationStructure Implementation
-#if defined(PBRT_BUILD_SYCL_BACKEND)
 EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     const std::vector<Primitive> &prims)
     : EmbreeAccelerationStructure(prims, nullptr) {}
 
 EmbreeAccelerationStructure::EmbreeAccelerationStructure(
-    const std::vector<Primitive> &prims, RTCDevice sharedDevice) {
-#else
-EmbreeAccelerationStructure::EmbreeAccelerationStructure(
-    const std::vector<Primitive> &prims) {
-#endif
+    const std::vector<Primitive> &prims, RTCDevice sharedDevice,
+    bool allowMotionInstances) {
     if (prims.empty()) {
         device = nullptr;
         scene = nullptr;
@@ -278,12 +282,13 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
     this->prims = prims;
 
     // Create Embree device
-#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
     if (sharedDevice) {
         device = sharedDevice;
         rtcRetainDevice(device);
-    } else if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
-        SYCLRuntimeAvailable() && SYCLIsInitialized()) {
+    }
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+    else if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL &&
+             SYCLRuntimeAvailable() && SYCLIsInitialized()) {
         auto &queue = GetSYCLQueue();
         if (!rtcIsSYCLDeviceSupported(queue.get_device())) {
             Warning("Embree SYCL traversal is not supported by selected SYCL device; "
@@ -558,6 +563,73 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
 #if !defined(PBRT_BUILD_SYCL_BACKEND) || !PBRT_HAVE_SYCL_HEADERS
         const TransformedPrimitive *tp = GetTransformedPrimitive(geom.primitive);
 #endif
+        const auto *animated =
+            !useSYCL ? geom.primitive.CastOrNullptr<AnimatedPrimitive>() : nullptr;
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+        RTCQuaternionDecomposition motion[2];
+        bool nativeMotion = false;
+        if (animated && allowMotionInstances) {
+            const AnimatedTransform &transform = animated->GetRenderFromPrimitive();
+            // Embree time ranges can hide geometry outside the range, unlike pbrt's
+            // clamped interpolation. Its quaternion scale matrix is upper triangular.
+            if (transform.startTime == 0 && transform.endTime == 1) {
+                nativeMotion = true;
+                const Transform *endpoints[] = {&transform.startTransform,
+                                                &transform.endTransform};
+                for (int step = 0; step < 2; ++step) {
+                    Vector3f translation;
+                    SquareMatrix<4> rotation, scale;
+                    endpoints[step]->Decompose(&translation, &rotation, &scale);
+                    if (std::abs(scale[1][0]) > 1e-6f || std::abs(scale[2][0]) > 1e-6f ||
+                        std::abs(scale[2][1]) > 1e-6f || Determinant(rotation) <= 0) {
+                        nativeMotion = false;
+                        break;
+                    }
+                    Quaternion q = Quaternion(Transform(rotation));
+                    rtcInitQuaternionDecomposition(&motion[step]);
+                    rtcQuaternionDecompositionSetQuaternion(&motion[step], q.w, q.v.x,
+                                                            q.v.y, q.v.z);
+                    rtcQuaternionDecompositionSetScale(&motion[step], scale[0][0],
+                                                       scale[1][1], scale[2][2]);
+                    rtcQuaternionDecompositionSetSkew(&motion[step], scale[0][1],
+                                                      scale[0][2], scale[1][2]);
+                    rtcQuaternionDecompositionSetTranslation(
+                        &motion[step], translation.x, translation.y, translation.z);
+                }
+            }
+        }
+        if (nativeMotion) {
+            const Primitive &instanceBase = animated->GetPrimitive();
+            PrimitiveKey key = GetPrimitiveKey(instanceBase);
+            auto iter = instanceSceneCache.find(key);
+            RTCScene childScene;
+            if (iter == instanceSceneCache.end()) {
+                std::vector<Primitive> childPrimitives;
+                if (const BVHAggregate *bvh = instanceBase.CastOrNullptr<BVHAggregate>())
+                    childPrimitives = bvh->Primitives();
+                else
+                    childPrimitives.push_back(instanceBase);
+                // Child animations use callbacks to avoid exceeding Embree's
+                // configured instance nesting depth.
+                auto child = std::unique_ptr<EmbreeAccelerationStructure>(
+                    new EmbreeAccelerationStructure(childPrimitives, device, false));
+                childScene = child->scene;
+                instanceSceneCache[key] = childScene;
+                instanceAccelerators.push_back(std::move(child));
+            } else
+                childScene = iter->second;
+            constexpr size_t maxInstancesPerArray = 1 << 20;
+            if (motionInstanceArrays.empty() ||
+                motionInstanceArrays.back().primIndices.size() == maxInstancesPerArray)
+                motionInstanceArrays.push_back({});
+            MotionInstanceArray &array = motionInstanceArrays.back();
+            array.primIndices.push_back(int(i));
+            array.children.push_back(childScene);
+            array.transforms.push_back({motion[0], motion[1]});
+            geometries.pop_back();
+            continue;
+        }
+#endif
         if (useSYCL && tp && tp->GetRenderFromPrimitive()) {
             const Primitive &instanceBase = tp->GetPrimitive();
             PrimitiveKey key = GetPrimitiveKey(instanceBase);
@@ -653,6 +725,49 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         geomIDToIndex[geom.geomID] = geometries.size() - 1;
         rtcReleaseGeometry(rtcGeom);
     }
+
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+    for (size_t ai = 0; ai < motionInstanceArrays.size(); ++ai) {
+        MotionInstanceArray &array = motionInstanceArrays[ai];
+        size_t count = array.primIndices.size();
+        RTCGeometry geometry = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_INSTANCE_ARRAY);
+        if (!geometry)
+            ErrorExit("Failed to create Embree motion instance array");
+        rtcSetGeometryTimeStepCount(geometry, 2);
+        std::vector<RTCScene> scenes;
+        std::unordered_map<RTCScene, unsigned int> sceneIndices;
+        for (RTCScene child : array.children)
+            if (!sceneIndices.count(child)) {
+                sceneIndices[child] = unsigned(scenes.size());
+                scenes.push_back(child);
+            }
+        rtcSetGeometryInstancedScenes(geometry, scenes.data(), scenes.size());
+        auto *indices = static_cast<unsigned int *>(
+            rtcSetNewGeometryBuffer(geometry, RTC_BUFFER_TYPE_INDEX, 0, RTC_FORMAT_UINT,
+                                    sizeof(unsigned int), count));
+        if (!indices)
+            ErrorExit("Failed to allocate Embree motion instance scene indices");
+        for (size_t i = 0; i < count; ++i)
+            indices[i] = sceneIndices.at(array.children[i]);
+        for (int step = 0; step < 2; ++step) {
+            auto *transforms = static_cast<RTCQuaternionDecomposition *>(
+                rtcSetNewGeometryBuffer(geometry, RTC_BUFFER_TYPE_TRANSFORM, step,
+                                        RTC_FORMAT_QUATERNION_DECOMPOSITION,
+                                        sizeof(RTCQuaternionDecomposition), count));
+            if (!transforms)
+                ErrorExit("Failed to allocate Embree motion instance transforms");
+            for (size_t i = 0; i < count; ++i)
+                transforms[i] = array.transforms[i][step];
+        }
+        rtcCommitGeometry(geometry);
+        array.geomID = rtcAttachGeometry(scene, geometry);
+        rtcReleaseGeometry(geometry);
+        if (array.geomID == RTC_INVALID_GEOMETRY_ID)
+            ErrorExit("Failed to attach Embree motion instance array");
+        motionInstanceGeomToArray[array.geomID] = ai;
+        LOG_VERBOSE("Embree motion instance array: %d instances", int(count));
+    }
+#endif
 
 #if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
 #if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
@@ -1313,11 +1428,24 @@ void EmbreeAccelerationStructure::StoreSYCLUserHit(unsigned int rayID,
 }
 #endif
 
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+const BVHAggregate &EmbreeAccelerationStructure::MotionFallback() const {
+    std::call_once(motionFallbackOnce,
+                   [&] { motionFallback = std::make_unique<BVHAggregate>(prims); });
+    return *motionFallback;
+}
+#endif
+
 pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
     const Ray &ray, Float tMax) const {
     if (!scene || prims.empty()) {
         return {};
     }
+
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+    if (!motionInstanceArrays.empty() && (ray.time < 0 || ray.time > 1))
+        return MotionFallback().Intersect(ray, tMax);
+#endif
 
     RTCRayHit rayhit;
     rayhit.ray.org_x = ray.o.x;
@@ -1346,6 +1474,20 @@ pstd::optional<ShapeIntersection> EmbreeAccelerationStructure::Intersect(
     if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID)
         return {};
 
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+    if (rayhit.hit.instID[0] != RTC_INVALID_GEOMETRY_ID) {
+        auto it = motionInstanceGeomToArray.find(rayhit.hit.instID[0]);
+        if (it != motionInstanceGeomToArray.end()) {
+            const MotionInstanceArray &array = motionInstanceArrays[it->second];
+            unsigned int index = rayhit.hit.instPrimID[0];
+            if (index >= array.primIndices.size())
+                LOG_FATAL("Invalid Embree motion instance index %u", index);
+            Float candidateTMax =
+                std::min(tMax, Float(rayhit.ray.tfar) * (1 + 1e-4f) + 1e-6f);
+            return prims[array.primIndices[index]].Intersect(ray, candidateTMax);
+        }
+    }
+#endif
 #if defined(PBRT_BUILD_SYCL_BACKEND) && defined(RTC_GEOMETRY_INSTANCE_ARRAY)
     if (rayhit.hit.instID[0] != RTC_INVALID_GEOMETRY_ID) {
         auto it = syclInstanceGeomToArray.find(rayhit.hit.instID[0]);
@@ -1420,6 +1562,11 @@ bool EmbreeAccelerationStructure::IntersectP(const Ray &ray, Float tMax) const {
     if (!scene || prims.empty()) {
         return false;
     }
+
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+    if (!motionInstanceArrays.empty() && (ray.time < 0 || ray.time > 1))
+        return MotionFallback().IntersectP(ray, tMax);
+#endif
 
     RTCRay rtcRay;
     rtcRay.org_x = ray.o.x;

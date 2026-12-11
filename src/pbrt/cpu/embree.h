@@ -19,8 +19,10 @@
 
 #include <embree4/rtcore.h>
 
-#include <memory>
+#include <array>
 #include <deque>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -131,8 +133,9 @@ class EmbreeAccelerationStructure {
 #endif
 
   private:
+    EmbreeAccelerationStructure(const std::vector<Primitive> &prims, RTCDevice device,
+                                bool allowMotionInstances = true);
 #if defined(PBRT_BUILD_SYCL_BACKEND)
-    EmbreeAccelerationStructure(const std::vector<Primitive> &prims, RTCDevice device);
     void ConfigureSYCLTriangleFilter(RTCGeometry geometry, const TriangleMesh *mesh,
                                      const std::vector<Primitive> &triangles,
                                      int triangleIndex = -1);
@@ -152,6 +155,14 @@ class EmbreeAccelerationStructure {
         std::vector<int> primIndices;
         bool ribbon = false;
     };
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+    struct MotionInstanceArray {
+        std::vector<int> primIndices;
+        std::vector<RTCScene> children;
+        std::vector<std::array<RTCQuaternionDecomposition, 2>> transforms;
+        unsigned int geomID = RTC_INVALID_GEOMETRY_ID;
+    };
+#endif
 #if defined(PBRT_BUILD_SYCL_BACKEND)
     struct UserGroup {
         std::vector<int> primIndices;
@@ -173,8 +184,8 @@ class EmbreeAccelerationStructure {
     std::vector<GeometryData> geometries;
     std::deque<GeometryData> instanceGeometries;
     std::vector<RTCScene> instanceScenes;
-#if defined(PBRT_BUILD_SYCL_BACKEND)
     std::vector<std::unique_ptr<EmbreeAccelerationStructure>> instanceAccelerators;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
     std::unordered_map<unsigned int, EmbreeAccelerationStructure *> instanceByGeomID;
 #endif
     std::unordered_map<unsigned int, size_t> geomIDToIndex;
@@ -182,6 +193,13 @@ class EmbreeAccelerationStructure {
     std::vector<MeshGeomEntry> meshGeomEntries;
     std::vector<CurveGroup> curveGroups;
     std::unordered_map<unsigned int, size_t> curveGeomToGroup;
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+    std::vector<MotionInstanceArray> motionInstanceArrays;
+    std::unordered_map<unsigned int, size_t> motionInstanceGeomToArray;
+    mutable std::once_flag motionFallbackOnce;
+    mutable std::unique_ptr<BVHAggregate> motionFallback;
+    const BVHAggregate &MotionFallback() const;
+#endif
 #if defined(PBRT_BUILD_SYCL_BACKEND)
     std::vector<UserGroup> syclUserGroups;
     std::unordered_map<unsigned int, size_t> syclUserGeomToGroup;

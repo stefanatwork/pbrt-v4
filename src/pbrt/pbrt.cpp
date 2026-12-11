@@ -33,7 +33,7 @@
 
 #include <stdlib.h>
 
-#ifdef PBRT_SYCL_EMBREE_TBB
+#ifdef PBRT_EMBREE_TBB
 #include <tbb/global_control.h>
 #endif
 
@@ -43,7 +43,7 @@
 
 namespace pbrt {
 
-#ifdef PBRT_SYCL_EMBREE_TBB
+#ifdef PBRT_EMBREE_TBB
 namespace {
 class EmbreeSchedulerLifetime {
   public:
@@ -83,9 +83,11 @@ static LONG WINAPI handleExceptions(PEXCEPTION_POINTERS info) {
 
 // API Function Definitions
 void InitPBRT(const PBRTOptions &opt) {
-#ifdef PBRT_SYCL_EMBREE_TBB
-    // Outlive the GPU runtime's arenas and join workers before TCM can be unloaded.
-    static EmbreeSchedulerLifetime schedulerLifetime;
+#ifdef PBRT_EMBREE_TBB
+    // Outlive runtime arenas and join workers before TCM can be unloaded.
+    if (!opt.useGPU || opt.gpuBackend == GPUBackend::SYCL) {
+        static EmbreeSchedulerLifetime schedulerLifetime;
+    }
 #endif
     Options = new PBRTOptions(opt);
     // API Initialization
