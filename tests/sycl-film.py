@@ -5,6 +5,7 @@
 
 import argparse
 from pathlib import Path
+import struct
 import subprocess
 
 from sycl_test_utils import compare, read_pfm, render
@@ -93,3 +94,37 @@ for film in ("rgb", "gbuffer"):
     for group in groups:
         compare(f"{name} CPU/sycl {group}", read_channels(cpu_image, group),
                 read_channels(gpu_image, group), 0.01)
+
+normal_pfm = args.output / "sycl-film-normal.pfm"
+normal_values = [value / 255 for y in range(3) for x in range(5)
+                 for value in (80 + 20 * x, 75 + 40 * y, 235)]
+normal_pfm.write_bytes(b"PF\n5 3\n-1.0\n" +
+                       struct.pack(f"<{len(normal_values)}f", *normal_values))
+normal_png = args.output / "sycl-film-normal.png"
+normal_half = args.output / "sycl-film-normal-half.exr"
+for target, extra in ((normal_png, []), (normal_half, ["--fp16"])):
+    subprocess.run([str(args.imgtool.resolve()), "convert", *extra, "--outfile",
+                    str(target), str(normal_pfm)], check=True, capture_output=True,
+                   text=True)
+
+normal_template = '''Film "rgb" "bool savefp16" [false]
+    "integer xresolution" [32] "integer yresolution" [32]
+Sampler "halton"
+Integrator "volpath" "integer maxdepth" [2]
+LookAt 0 0 -5  0 0 0  0 1 0
+Camera "perspective" "float fov" [35]
+WorldBegin
+LightSource "point" "point3 from" [-2 3 -3] "rgb I" [30 30 30]
+Material "coateddiffuse" "rgb reflectance" [0.7 0.4 0.2] "float roughness" [0.2]
+    "string normalmap" ["NORMAL"]
+Shape "trianglemesh" "integer indices" [0 1 2 2 1 3]
+    "point3 P" [-2 -2 0  -2 2 0  2 -2 0  2 2 0]
+    "point2 uv" [-0.3 -0.5  -0.3 2.5  2.3 -0.5  2.3 2.5]
+'''
+for name, normal in (("normal-rgb8", normal_png), ("normal-float", normal_pfm),
+                     ("normal-half", normal_half)):
+    scene = args.output / f"sycl-film-{name}.pbrt"
+    scene.write_text(normal_template.replace("NORMAL", str(normal.resolve())))
+    cpu_image = render(args.pbrt, args.output, "sycl-film", name, scene, "cpu", 32, 1)
+    gpu_image = render(args.pbrt, args.output, "sycl-film", name, scene, "sycl", 32, 1)
+    compare(f"{name} CPU/sycl", read_pfm(cpu_image), read_pfm(gpu_image), 0.02)

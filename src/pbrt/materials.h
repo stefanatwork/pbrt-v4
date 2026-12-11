@@ -18,6 +18,10 @@
 #include <pbrt/util/taggedptr.h>
 #include <pbrt/util/transform.h>
 
+#if defined(PBRT_SYCL_KERNELS_ENABLED)
+#include <pbrt/gpu/sycl/normal.h>
+#endif
+
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -89,9 +93,14 @@ inline PBRT_CPU_GPU void NormalMap(const Image &normalMap,
     // Get normalized normal vector from normal map
     WrapMode2D wrap(WrapMode::Repeat);
     Point2f uv(ctx.uv[0], 1 - ctx.uv[1]);
+#if defined(__SYCL_DEVICE_ONLY__) && defined(PBRT_SYCL_KERNELS_ENABLED)
+    Vector3f sample = SYCLSampleNormalMap(normalMap, uv);
+    Vector3f ns(2 * sample.x - 1, 2 * sample.y - 1, 2 * sample.z - 1);
+#else
     Vector3f ns(2 * normalMap.BilerpChannel(uv, 0, wrap) - 1,
                 2 * normalMap.BilerpChannel(uv, 1, wrap) - 1,
                 2 * normalMap.BilerpChannel(uv, 2, wrap) - 1);
+#endif
     ns = Normalize(ns);
 
     // Transform tangent-space normal to rendering space

@@ -248,6 +248,16 @@ class Image {
     std::vector<std::string> ChannelNames() const;
     const ColorEncoding Encoding() const { return encoding; }
 
+#if defined(PBRT_SYCL_KERNELS_ENABLED)
+    PBRT_CPU_GPU
+    const uint8_t *SYCLLinearRGB8() const {
+        return format == PixelFormat::U256 && NChannels() == 3 &&
+                       encoding.Is<LinearColorEncoding>()
+                   ? p8.data()
+                   : nullptr;
+    }
+#endif
+
     PBRT_CPU_GPU
     operator bool() const { return resolution.x > 0 && resolution.y > 0; }
 
