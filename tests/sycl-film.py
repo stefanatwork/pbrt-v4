@@ -73,3 +73,23 @@ for coordinate in ("world", "camera"):
             for group in channels:
                 compare(f"{name} CPU/{backend} {group}", reference[group],
                         read_channels(image, group), 0.001)
+
+for film in ("rgb", "gbuffer"):
+    name = f"coated-diffuse-{film}"
+    scene = args.output / f"sycl-film-{name}.pbrt"
+    text = template.replace("COORDINATES", "world").replace("CAMERA_TRANSFORM", static)
+    if film == "rgb":
+        text = text.replace('Film "gbuffer"', 'Film "rgb"').replace(
+            '    "string coordinatesystem" ["world"]\n', "")
+    text = text.replace('Material "diffuse" "rgb reflectance" [0.7 0.4 0.2]',
+                        'Material "coateddiffuse" "rgb reflectance" [0.7 0.4 0.2] '
+                        '"float roughness" [0.2]')
+    scene.write_text(text)
+    cpu_image = render(args.pbrt, args.output, "sycl-film", name, scene,
+                       "cpu", 32, 1, ".exr")
+    gpu_image = render(args.pbrt, args.output, "sycl-film", name, scene,
+                       "sycl", 32, 1, ".exr")
+    groups = ("R,G,B", "Albedo.R,Albedo.G,Albedo.B") if film == "gbuffer" else ("R,G,B",)
+    for group in groups:
+        compare(f"{name} CPU/sycl {group}", read_channels(cpu_image, group),
+                read_channels(gpu_image, group), 0.01)

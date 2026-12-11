@@ -42,6 +42,7 @@ PBRT_SYCL_MATERIAL_KERNEL_NAME(Hair)
 PBRT_SYCL_MATERIAL_KERNEL_NAME(Diffuse)
 PBRT_SYCL_MATERIAL_KERNEL_NAME(Conductor)
 PBRT_SYCL_MATERIAL_KERNEL_NAME(CoatedDiffuse)
+struct SyclKernel_EvalMaterial_CoatedDiffuse_Basic_NoVisibleSurface;
 PBRT_SYCL_MATERIAL_KERNEL_NAME(CoatedConductor)
 PBRT_SYCL_MATERIAL_KERNEL_NAME(Subsurface)
 PBRT_SYCL_MATERIAL_KERNEL_NAME(DiffuseTransmission)
@@ -104,7 +105,11 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
     auto *shadowRayQueuePtr = shadowRayQueue;
     RayQueue *nextRayQueue = NextRayQueue(wavefrontDepth);
     auto queue = evalQueue->Get<MaterialEvalWorkItem<ConcreteMaterial>>();
+#ifdef PBRT_BUILD_SYCL_BACKEND
+    auto evalOne = [=] PBRT_CPU_GPU(int index, auto initializeVisibleSurfaceLocal) {
+#else
     auto evalOne = [=] PBRT_CPU_GPU(int index) {
+#endif
             if (index >= queue->Size())
                 return;
             const MaterialEvalWorkItem<ConcreteMaterial> w = (*queue)[index];
@@ -369,15 +374,34 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
 #ifdef PBRT_BUILD_GPU_RENDERER
         BackendGPUParallelFor(desc.c_str(), maxQueueSize, evalOne);
 #elif defined(PBRT_BUILD_SYCL_BACKEND)
+    {
+        if constexpr (std::is_same_v<ConcreteMaterial, CoatedDiffuseMaterial> &&
+                      std::is_same_v<TextureEvaluator, BasicTextureEvaluator>) {
+            if (!initializeVisibleSurfaceLocal) {
+                SYCLParallelFor<true,
+                                SyclKernel_EvalMaterial_CoatedDiffuse_Basic_NoVisibleSurface>(
+                    desc.c_str(), queue->Size(), [=](int index) mutable {
+                        evalOne(index, std::false_type{});
+                    });
+                return;
+            }
+        }
         SYCLParallelFor<true, typename SyclEvalMaterialName<ConcreteMaterial, TextureEvaluator>::type>(
             desc.c_str(), queue->Size(), [=](int index) mutable {
-            evalOne(index);
+            evalOne(index, initializeVisibleSurfaceLocal);
         });
+    }
 #else
         LOG_FATAL("Options->useGPU was set without a GPU backend enabled");
 #endif
     else
+#ifdef PBRT_BUILD_SYCL_BACKEND
+        pbrt::ParallelFor(0, queue->Size(), [=](int index) {
+            evalOne(index, initializeVisibleSurfaceLocal);
+        });
+#else
         pbrt::ParallelFor(0, queue->Size(), evalOne);
+#endif
 }
 
 }  // namespace pbrt
