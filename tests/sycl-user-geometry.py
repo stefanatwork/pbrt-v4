@@ -5,6 +5,7 @@
 
 import hashlib
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -13,16 +14,19 @@ import sys
 pbrt, scene, output = map(Path, sys.argv[1:])
 
 
-def render(name, scene_file, backend, run):
+def render(name, scene_file, backend, run, quiet=True, env=None):
     image = output / f"sycl-user-geometry-{name}-{backend}-{run}.pfm"
     command = [str(pbrt), "--nthreads", "8", "--spp", "8", "--seed", "17",
-               "--quiet", "--outfile", str(image)]
+               "--outfile", str(image)]
+    if quiet:
+        command.append("--quiet")
     if backend == "sycl":
         command.extend(["--gpu", "--gpu-backend", "sycl", "--gpu-device", "0"])
     else:
         command.append("--wavefront")
     result = subprocess.run(command + [str(scene_file)], capture_output=True, text=True,
-                            timeout=900)
+                            timeout=900,
+                            env=None if env is None else {**os.environ, **env})
     if result.returncode:
         raise RuntimeError(f"{backend} render failed:\n{result.stdout}\n{result.stderr}")
     return image.read_bytes()
@@ -92,3 +96,11 @@ for name, scene_file in (("medium-shadow", medium_shadow_scene),
     print(f"{name} CPU/SYCL relative squared error: {error:.6g}")
     if error > 0.001:
         raise RuntimeError(f"{name}: CPU/SYCL images differ excessively")
+
+for name, scene_file in (("medium", medium_shadow_scene), ("vacuum", scene)):
+    quiet_image = render(f"deferred-waits-{name}", scene_file, "sycl", "quiet")
+    for mode, quiet, env in (("progress", False, None),
+                             ("stats", True, {"PBRT_SYCL_KERNEL_STATS": "1"})):
+        if quiet_image != render(f"deferred-waits-{name}", scene_file, "sycl", mode,
+                                 quiet, env):
+            raise RuntimeError(f"deferred-waits-{name}: {mode} and quiet images differ")

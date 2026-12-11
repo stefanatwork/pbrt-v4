@@ -71,8 +71,10 @@ inline auto SYCLKernelProperties() {
 // as _Name_ gives the kernel a short mangled name (_ZTS<len><Name>), which profilers
 // and ocloc dumps show as-is.
 template <bool LargeGRF = false, typename Name = void, typename F>
-inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
+inline void SYCLParallelFor(const char *description, int nItems, F &&func,
+                            bool waitForCompletion = true) {
     (void)description;
+    (void)waitForCompletion;
 #if PBRT_HAVE_SYCL_HEADERS && defined(PBRT_SYCL_KERNELS_ENABLED)
     if (nItems <= 0)
         return;
@@ -94,7 +96,8 @@ inline void SYCLParallelFor(const char *description, int nItems, F &&func) {
         else
             queue.parallel_for<Name>(pbrt_sycl::range<1>(nItems),
                                      SYCLKernelProperties<LargeGRF>(), body);
-        queue.wait_and_throw();
+        if (waitForCompletion || statsEnabled)
+            queue.wait_and_throw();
         if (statsEnabled)
             SYCLRecordKernelTime(
                 description,

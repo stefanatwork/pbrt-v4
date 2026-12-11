@@ -19,33 +19,39 @@ void WavefrontPathIntegrator::UpdateFilm() {
 #if defined(PBRT_SYCL_KERNELS_ENABLED)
     if (Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL) {
         Film filmLocal = film;
+        // The next queue reset or the final SYCLWait completes this update.
+        bool deferWait =
+            Options->quiet && !Options->interactive && Options->displayServer.empty();
 
-        SYCLParallelFor("Update film", maxQueueSizeLocal, [=](int pixelIndex) {
-            Point2i pPixel = psState->pPixel[pixelIndex];
-            if (!InsideExclusive(pPixel, pixelBounds))
-                return;
+        SYCLParallelFor(
+            "Update film", maxQueueSizeLocal,
+            [=](int pixelIndex) {
+                Point2i pPixel = psState->pPixel[pixelIndex];
+                if (!InsideExclusive(pPixel, pixelBounds))
+                    return;
 
-            SampledSpectrum Lw = SampledSpectrum(psState->L[pixelIndex]) *
-                                 psState->cameraRayWeight[pixelIndex];
-            for (int i = 0; i < NSpectrumSamples; ++i) {
-                if (!IsFinite(Lw[i])) {
-                    Lw = SampledSpectrum(0.f);
-                    break;
+                SampledSpectrum Lw = SampledSpectrum(psState->L[pixelIndex]) *
+                                     psState->cameraRayWeight[pixelIndex];
+                for (int i = 0; i < NSpectrumSamples; ++i) {
+                    if (!IsFinite(Lw[i])) {
+                        Lw = SampledSpectrum(0.f);
+                        break;
+                    }
                 }
-            }
 
-            SampledWavelengths lambda = psState->lambda[pixelIndex];
-            Float filterWeight = psState->filterWeight[pixelIndex];
-            if (!IsFinite(filterWeight))
-                filterWeight = 0;
-            VisibleSurface visibleSurface;
-            if (initVisibleSurface)
-                visibleSurface = psState->visibleSurface[pixelIndex];
-            Film pixelFilm = filmLocal;
-            pixelFilm.AddSample(pPixel, Lw, lambda,
-                                initVisibleSurface ? &visibleSurface : nullptr,
-                                filterWeight);
-        });
+                SampledWavelengths lambda = psState->lambda[pixelIndex];
+                Float filterWeight = psState->filterWeight[pixelIndex];
+                if (!IsFinite(filterWeight))
+                    filterWeight = 0;
+                VisibleSurface visibleSurface;
+                if (initVisibleSurface)
+                    visibleSurface = psState->visibleSurface[pixelIndex];
+                Film pixelFilm = filmLocal;
+                pixelFilm.AddSample(pPixel, Lw, lambda,
+                                    initVisibleSurface ? &visibleSurface : nullptr,
+                                    filterWeight);
+            },
+            !deferWait);
         return;
     }
 #endif

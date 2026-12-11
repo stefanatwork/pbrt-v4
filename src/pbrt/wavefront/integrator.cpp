@@ -661,6 +661,14 @@ void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
     // Stats update is host-only (std::atomic not usable in SYCL device code).
     stats->shadowRays[wavefrontDepth] += shadowRayQueue->Size();
     auto *shadowRayQueuePtr = shadowRayQueue;
+#if defined(PBRT_SYCL_KERNELS_ENABLED)
+    if (Options->useGPU && Options->gpuBackend == GPUBackend::SYCL && !haveSubsurface) {
+        SYCLParallelFor(
+            "Reset shadowRayQueue", 1,
+            [=](int) { shadowRayQueuePtr->Reset(); }, false);
+        return;
+    }
+#endif
     Do(
         "Reset shadowRayQueue", PBRT_CPU_GPU_LAMBDA() {
             shadowRayQueuePtr->Reset();
