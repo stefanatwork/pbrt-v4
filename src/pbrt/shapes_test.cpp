@@ -8,8 +8,10 @@
 
 #include <pbrt/interaction.h>
 #include <pbrt/shapes.h>
+#include <pbrt/util/file.h>
 #include <pbrt/util/lowdiscrepancy.h>
 #include <pbrt/util/memory.h>
+#include <pbrt/util/mesh.h>
 #include <pbrt/util/parallel.h>
 #include <pbrt/util/rng.h>
 #include <pbrt/util/sampling.h>
@@ -18,6 +20,39 @@
 #include <functional>
 
 using namespace pbrt;
+
+TEST(TriQuadMesh, ReadTriangulatedPLYFaceIndices) {
+    const std::string filename = "triangulated-ply-test.ply";
+    ASSERT_TRUE(WriteFileContents(filename, R"(ply
+format ascii 1.0
+element vertex 5
+property float x
+property float y
+property float z
+element face 3
+property list uchar int vertex_indices
+property int face_indices
+end_header
+0 0 0
+1 0 0
+1 1 0
+0 1 0
+2 1 0
+4 0 1 2 3 101
+3 0 3 4 202
+4 1 4 3 2 303
+)"));
+    TriQuadMesh original = TriQuadMesh::ReadPLY(filename);
+    TriQuadMesh triangulated = TriQuadMesh::ReadPLY(filename, true);
+    EXPECT_EQ(0, remove(filename.c_str()));
+
+    EXPECT_EQ(original.faceIndices, (std::vector<int>{101, 202, 303}));
+    EXPECT_EQ(original.quadIndices.size(), 8);
+    EXPECT_TRUE(triangulated.quadIndices.empty());
+    EXPECT_EQ(triangulated.triIndices,
+              (std::vector<int>{0, 3, 4, 0, 1, 2, 0, 2, 3, 1, 4, 3, 1, 3, 2}));
+    EXPECT_EQ(triangulated.faceIndices, (std::vector<int>{202, 101, 101, 303, 303}));
+}
 
 static Float pExp(RNG &rng, Float exp = 8.) {
     Float logu = Lerp(rng.Uniform<Float>(), -exp, exp);

@@ -1489,7 +1489,12 @@ pstd::vector<Shape> Shape::Create(
         shapes = Triangle::CreateTriangles(mesh, alloc);
     } else if (name == "plymesh") {
         std::string filename = ResolveFilename(parameters.GetOneString("filename", ""));
-        TriQuadMesh plyMesh = TriQuadMesh::ReadPLY(filename);
+        bool triangulate = false;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+        triangulate =
+            Options && Options->useGPU && Options->gpuBackend == GPUBackend::SYCL;
+#endif
+        TriQuadMesh plyMesh = TriQuadMesh::ReadPLY(filename, triangulate);
 
         Float edgeLength = parameters.GetOneFloat("edgelength", 1.f);
         edgeLength *= Options->displacementEdgeScale;

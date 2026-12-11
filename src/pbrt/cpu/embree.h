@@ -27,12 +27,30 @@
 namespace pbrt {
 
 #if defined(PBRT_BUILD_SYCL_BACKEND)
+struct SyclBatchTriangle {
+    const TriangleMesh *mesh = nullptr;
+    int triangleIndex = 0;
+    Material material;
+    Light areaLight;
+    MediumInterface mediumInterface;
+    bool hasMediumTransition = false;
+    FloatTexture alpha;
+};
+
 struct SyclTriangleFilterData {
     const TriangleMesh *mesh = nullptr;
     int triangleIndex = -1;
     int primitiveCount = 0;
     const FloatTexture *alphaTextures = nullptr;
     const bool *activeTriangles = nullptr;
+    const SyclBatchTriangle *batchTriangles = nullptr;
+};
+
+struct SyclGPUHitInfo;
+struct SyclGPUInstanceInfo {
+    const SyclGPUHitInfo *children = nullptr;
+    int childCount = 0;
+    Transform renderFromInstance;
 };
 
 // GPU-accessible hit info for a single Embree geometry (one per geomID).
@@ -40,11 +58,14 @@ struct SyclTriangleFilterData {
 // reconstruct the full SurfaceInteraction without re-traversing the CPU BVH.
 struct SyclGPUHitInfo {
     enum class Type : uint8_t {
-        NativeTriangle,     // One Embree geom per triangle (legacy single-tri path)
-        UserPrimitive,      // User / curve / bilinear / quadric – CPU fallback
-        NativeTriangleMesh, // One Embree geom per entire TriangleMesh (grouped path)
+        NativeTriangle,      // One Embree geom per triangle (legacy single-tri path)
+        UserPrimitive,       // Embree user geometry, indexed by primitive ID
+        NativeTriangleMesh,  // One Embree geom per entire TriangleMesh (grouped path)
+        NativeTriangleBatch,
         Instance,
-    } type = Type::UserPrimitive;
+        InstanceArray,
+        Unknown,
+    } type = Type::Unknown;
 
     // For NativeTriangle: pointer to the shared TriangleMesh (in USM) and
     // the index of this triangle within that mesh.
@@ -64,10 +85,14 @@ struct SyclGPUHitInfo {
     const Light *areaLights = nullptr;
     const bool *hasMediumTransitions = nullptr;
     const MediumInterface *mediumInterfaces = nullptr;
+    const SyclBatchTriangle *batchTriangles = nullptr;
+    int batchTriangleCount = 0;
 
     const SyclGPUHitInfo *children = nullptr;
     int childCount = 0;
     Transform renderFromInstance;
+    const SyclGPUInstanceInfo *instances = nullptr;
+    int instanceCount = 0;
 };
 #endif  // PBRT_BUILD_SYCL_BACKEND
 
@@ -127,6 +152,22 @@ class EmbreeAccelerationStructure {
         std::vector<int> primIndices;
         bool ribbon = false;
     };
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    struct UserGroup {
+        std::vector<int> primIndices;
+        unsigned int geomID = RTC_INVALID_GEOMETRY_ID;
+    };
+    struct TriangleBatch {
+        std::vector<int> primIndices;
+        unsigned int geomID = RTC_INVALID_GEOMETRY_ID;
+        SyclBatchTriangle *triangles = nullptr;
+    };
+    struct InstanceArray {
+        std::vector<int> primIndices;
+        std::vector<const EmbreeAccelerationStructure *> children;
+        unsigned int geomID = RTC_INVALID_GEOMETRY_ID;
+    };
+#endif
 
     std::vector<Primitive> prims;
     std::vector<GeometryData> geometries;
@@ -141,6 +182,14 @@ class EmbreeAccelerationStructure {
     std::vector<MeshGeomEntry> meshGeomEntries;
     std::vector<CurveGroup> curveGroups;
     std::unordered_map<unsigned int, size_t> curveGeomToGroup;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+    std::vector<UserGroup> syclUserGroups;
+    std::unordered_map<unsigned int, size_t> syclUserGeomToGroup;
+    std::vector<TriangleBatch> syclTriangleBatches;
+    std::unordered_map<unsigned int, size_t> syclTriangleGeomToBatch;
+    std::vector<InstanceArray> syclInstanceArrays;
+    std::unordered_map<unsigned int, size_t> syclInstanceGeomToArray;
+#endif
     bool cpuFiltersEnabled = true;
     RTCDevice device = nullptr;
     RTCScene scene = nullptr;

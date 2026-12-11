@@ -56,6 +56,20 @@ Rotate 17 0 0 1
 Scale 1.1 0.8 1
 ObjectInstance "cutout"
 '''
+instance_array = f'''
+ObjectBegin "cutout"
+{black}{masked_quad}
+ObjectEnd
+AttributeBegin
+Translate -0.5 0 0
+ObjectInstance "cutout"
+AttributeEnd
+AttributeBegin
+Translate 0.5 0 0.3
+Rotate 17 0 0 1
+ObjectInstance "cutout"
+AttributeEnd
+'''
 receiver = '''
 LightSource "point" "point3 from" [-2 3 -2] "rgb I" [30 30 30]
 Material "diffuse" "rgb reflectance" [0.5 0.5 0.5]
@@ -79,6 +93,10 @@ def render(name, scene_text, backend):
     scene = output / f"sycl-alpha-{name}.pbrt"
     scene.write_text(scene_text)
     image = render_timed(pbrt, output, "sycl-alpha", name, scene, backend, 32, 1)
+    if name == "instance-array" and backend == "sycl":
+        log = image.with_suffix(".log").read_text()
+        if log.count("SYCL instance array: 2 instances, 1 child scenes") != 1:
+            raise RuntimeError("alpha-masked instances were not grouped")
     magic, dimensions, scale, data = image.read_bytes().split(b"\n", 3)
     width, height = map(int, dimensions.split())
     if magic != b"PF" or len(data) != width * height * 3 * 4:
@@ -93,6 +111,7 @@ def render(name, scene_text, backend):
 for name, text in (
     ("triangle", camera + texture + sky + black + masked_quad),
     ("instance", camera + texture + sky + instance),
+    ("instance-array", camera + texture + sky + instance_array),
     ("shadow", camera + texture + receiver + blocker),
     ("shadow-medium", camera + medium + texture +
      'MediumInterface "clear" ""\n' + receiver + blocker),
@@ -111,6 +130,22 @@ for name, text in (
      'Shape "bilinearmesh" "integer indices" [0 1 2 3] '
      '"point3 P" [-3 -3 0  3 -3 0  -3 3 0  3 3 0] '
      '"texture alpha" ["mask"]\n'),
+    ("mixed-user-group", camera + texture + sky + '''
+AttributeBegin
+Translate -0.5 0 0
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "sphere" "float radius" [0.65] "texture alpha" ["mask"]
+AttributeEnd
+AttributeBegin
+Translate 0.5 0 0.4
+Material "diffuse" "rgb reflectance" [0.4 0.1 0.1]
+Shape "sphere" "float radius" [0.6]
+AttributeEnd
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "bilinearmesh" "integer indices" [0 1 2 3]
+    "point3 P" [-1.5 -1 0.8  0 -1 0.8  -1.5 1 0.8  0 1 0.8]
+    "texture alpha" ["mask"]
+'''),
     ("sphere-shadow", camera + texture + receiver + '''
 AttributeBegin
 Translate -1 1.4 -1

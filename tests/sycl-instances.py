@@ -12,7 +12,10 @@ parser = argparse.ArgumentParser()
 parser.add_argument("pbrt", type=Path)
 parser.add_argument("output", type=Path)
 parser.add_argument("--optix", action="store_true")
-parser.add_argument("--case", action="append", choices=("mixed", "medium", "subsurface"))
+parser.add_argument("--case", action="append",
+                    choices=("mixed", "medium", "subsurface", "triangle-metadata",
+                             "user-groups", "instance-array", "many-instances",
+                             "subsurface-array"))
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 
@@ -50,6 +53,61 @@ Shape "trianglemesh" "integer indices" [0 1 2]
     "point3 P" [-0.8 0 0  0.8 0 0  0 1.4 0]
 '''
 surface = 'ObjectBegin "object"\n' + mixed + 'ObjectEnd\n' + instances + floor
+grouped_surface = '''ObjectBegin "object"
+AttributeBegin
+Translate -0.5 0 0
+Material "diffuse" "rgb reflectance" [0.8 0.15 0.1]
+Shape "sphere" "float radius" [0.45]
+AttributeEnd
+AttributeBegin
+Translate 0.5 0 0
+Material "diffuse" "rgb reflectance" [0.1 0.6 0.3]
+Shape "sphere" "float radius" [0.4]
+AttributeEnd
+Material "diffuse" "rgb reflectance" [0.15 0.3 0.8]
+Shape "bilinearmesh" "integer indices" [0 1 3 4  1 2 4 5]
+    "point3 P" [-0.8 -0.8 0.4  0 -0.8 0.3  0.8 -0.8 0.4
+                -0.8 0.8 0.4  0 0.8 0.2  0.8 0.8 0.4]
+ObjectEnd
+''' + instances + floor
+instance_array = '''ObjectBegin "red"
+Material "diffuse" "rgb reflectance" [0.8 0.1 0.1]
+Shape "sphere" "float radius" [0.65]
+ObjectEnd
+ObjectBegin "blue"
+Material "diffuse" "rgb reflectance" [0.1 0.2 0.8]
+Shape "bilinearmesh" "integer indices" [0 1 2 3]
+    "point3 P" [-0.6 -0.6 0  0.6 -0.6 0.1  -0.6 0.6 0.1  0.6 0.6 -0.1]
+ObjectEnd
+AttributeBegin
+Translate -1 0 -0.5
+Rotate 24 0 1 0
+ObjectInstance "red"
+AttributeEnd
+AttributeBegin
+Translate 1 0 -0.5
+Scale 0.8 1.1 0.7
+ObjectInstance "red"
+AttributeEnd
+AttributeBegin
+Translate -1 0 0.7
+Rotate 20 1 0 0
+ObjectInstance "blue"
+AttributeEnd
+AttributeBegin
+Translate 1 0 0.7
+Rotate -25 0 1 0
+ObjectInstance "blue"
+AttributeEnd
+''' + floor
+many_instances = '''ObjectBegin "small"
+Material "diffuse" "rgb reflectance" [0.7 0.4 0.2]
+Shape "sphere" "float radius" [0.1]
+ObjectEnd
+''' + "".join(
+    f'AttributeBegin\nTranslate {0.24 * x - 1.8} {0.24 * y - 1.8} 0\n'
+    'ObjectInstance "small"\nAttributeEnd\n'
+    for y in range(16) for x in range(16))
 boundary = '''
 MakeNamedMedium "clear" "string type" ["homogeneous"]
     "rgb sigma_a" [0 0 0] "rgb sigma_s" [0 0 0]
@@ -74,21 +132,107 @@ Rotate 27 0 1 0
 Scale 1.1 0.9 1
 ObjectInstance "object"
 '''
+subsurface_array = '''ObjectBegin "object"
+Material "subsurface" "rgb sigma_a" [0.1 0.1 0.1]
+    "rgb sigma_s" [1 1 1] "float eta" [1]
+''' + sphere + '''ObjectEnd
+AttributeBegin
+Translate -0.8 0 0
+Scale 0.6 0.8 0.6
+ObjectInstance "object"
+AttributeEnd
+AttributeBegin
+Translate 0.8 0 0.2
+Scale 0.6 0.8 0.6
+ObjectInstance "object"
+AttributeEnd
+'''
+subsurface_direct = '''Material "subsurface" "rgb sigma_a" [0.1 0.1 0.1]
+    "rgb sigma_s" [1 1 1] "float eta" [1]
+AttributeBegin
+Translate -0.8 0 0
+Scale 0.6 0.8 0.6
+''' + sphere + '''AttributeEnd
+AttributeBegin
+Translate 0.8 0 0.2
+Scale 0.6 0.8 0.6
+''' + sphere + 'AttributeEnd\n'
+triangle_metadata = '''
+MakeNamedMedium "clear" "string type" ["homogeneous"]
+    "rgb sigma_a" [0 0 0] "rgb sigma_s" [0 0 0]
+AttributeBegin
+AreaLightSource "diffuse" "rgb L" [15 14 13] "bool twosided" [true]
+Material "diffuse" "rgb reflectance" [0.5 0.5 0.5]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3]
+    "point3 P" [-1 3 -2  1 3 -2  1 3 1  -1 3 1]
+AttributeEnd
+AttributeBegin
+MediumInterface "clear" ""
+Material "interface"
+Shape "trianglemesh"
+    "integer indices" [0 2 1 0 3 2 4 5 6 4 6 7 0 1 5 0 5 4
+                       1 2 6 1 6 5 2 3 7 2 7 6 3 0 4 3 4 7]
+    "point3 P" [-2 -2 -1  2 -2 -1  2 2 -1  -2 2 -1
+                -2 -2 1  2 -2 1  2 2 1  -2 2 1]
+AttributeEnd
+''' + floor
 
 
 for name, text, spp, threshold in (
     ("mixed", surface, 32, 0.001),
     ("medium", boundary + surface, 32, 0.001),
+    ("triangle-metadata", triangle_metadata, 32, 0.001),
+    ("user-groups", grouped_surface, 32, 0.001),
+    ("instance-array", instance_array, 32, 0.001),
+    ("many-instances", many_instances, 8, 0.001),
+    ("subsurface-array", subsurface_array, 32, 0.02),
     ("subsurface", subsurface, 1024, 0.01),
 ):
     if args.case and name not in args.case:
         continue
     scene = args.output / f"sycl-instances-{name}.pbrt"
     scene.write_text(camera + text)
-    cpu = read_pfm(render(args.pbrt, args.output, "sycl-instances",
-                         name, scene, "cpu", spp, 1))
+    if name == "subsurface-array":
+        reference_scene = args.output / "sycl-instances-subsurface-direct.pbrt"
+        reference_scene.write_text(camera + subsurface_direct)
+        reference = read_pfm(render(args.pbrt, args.output, "sycl-instances",
+                                    "subsurface-direct", reference_scene, "sycl", spp, 1))
+        reference_name = "direct SYCL"
+    else:
+        reference = read_pfm(render(args.pbrt, args.output, "sycl-instances",
+                                     name, scene, "cpu", spp, 1))
+        reference_name = "CPU"
     for backend in (["sycl", "optix"] if args.optix else ["sycl"]):
         for run in (1, 2):
-            gpu = read_pfm(render(args.pbrt, args.output, "sycl-instances",
-                                 name, scene, backend, spp, run))
-            compare(f"{name} CPU/{backend}", cpu, gpu, threshold)
+            image = render(args.pbrt, args.output, "sycl-instances",
+                           name, scene, backend, spp, run)
+            if name == "user-groups" and backend == "sycl":
+                log = image.with_suffix(".log").read_text()
+                if log.count("SYCL user geometry group: 4 primitives") != 1:
+                    raise RuntimeError("instanced user primitives were not grouped")
+                if log.count("SYCL instance array: 2 instances, 1 child scenes") != 1:
+                    raise RuntimeError("instances were not grouped")
+            if name == "instance-array" and backend == "sycl":
+                log = image.with_suffix(".log").read_text()
+                if log.count("SYCL instance array: 4 instances, 2 child scenes") != 1:
+                    raise RuntimeError("instances of different scenes were not grouped")
+            if name == "many-instances" and backend == "sycl":
+                log = image.with_suffix(".log").read_text()
+                if log.count("SYCL instance array: 256 instances, 1 child scenes") != 1:
+                    raise RuntimeError("large instance set was not grouped")
+            if name == "subsurface-array" and backend == "sycl":
+                log = image.with_suffix(".log").read_text()
+                if log.count("SYCL instance array: 2 instances, 1 child scenes") != 1:
+                    raise RuntimeError("subsurface instances were not grouped")
+            gpu = read_pfm(image)
+            if name == "subsurface-array":
+                # Direct and instanced shapes take different noisy paths at 32 spp.
+                def blocks(values):
+                    return [sum(values[(y * 32 + x) * 3 + c]
+                                for y in range(j, j + 4)
+                                for x in range(i, i + 4) for c in range(3))
+                            for j in range(0, 32, 4) for i in range(0, 32, 4)]
+                compare(f"{name} {reference_name}/{backend} 4x4 blocks",
+                        blocks(reference), blocks(gpu), threshold)
+            else:
+                compare(f"{name} {reference_name}/{backend}", reference, gpu, threshold)

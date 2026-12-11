@@ -79,31 +79,56 @@ struct SYCLUserGeomContext {
 };
 
 #if defined(PBRT_SYCL_KERNELS_ENABLED) && PBRT_HAVE_SYCL_HEADERS
+PBRT_CPU_GPU inline bool SYCLResolveInstance(const SyclGPUHitInfo *&table, int &tableSize,
+                                              const RTCHit &hit,
+                                              const Transform *&renderFromInstance) {
+    if (hit.instID[0] == RTC_INVALID_GEOMETRY_ID)
+        return true;
+    unsigned int instanceID = hit.instID[0];
+    if (!table || instanceID >= unsigned(tableSize))
+        return false;
+    const SyclGPUHitInfo &instance = table[instanceID];
+    if (instance.type == SyclGPUHitInfo::Type::Instance) {
+        table = instance.children;
+        tableSize = instance.childCount;
+        renderFromInstance = &instance.renderFromInstance;
+        return true;
+    }
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+    if (instance.type == SyclGPUHitInfo::Type::InstanceArray &&
+        hit.instPrimID[0] < unsigned(instance.instanceCount)) {
+        const SyclGPUInstanceInfo &entry = instance.instances[hit.instPrimID[0]];
+        table = entry.children;
+        tableSize = entry.childCount;
+        renderFromInstance = &entry.renderFromInstance;
+        return true;
+    }
+#endif
+    return false;
+}
+
 PBRT_CPU_GPU inline pstd::optional<SurfaceInteraction> SYCLTriangleInteraction(
     const SyclGPUHitInfo *table, int tableSize, const RTCRayHit &hit, const Ray &ray) {
     if (!table)
         return {};
     const Transform *renderFromInstance = nullptr;
-    if (hit.hit.instID[0] != RTC_INVALID_GEOMETRY_ID) {
-        unsigned int instanceID = hit.hit.instID[0];
-        if (instanceID >= unsigned(tableSize) ||
-            table[instanceID].type != SyclGPUHitInfo::Type::Instance)
-            return {};
-        const SyclGPUHitInfo &instance = table[instanceID];
-        table = instance.children;
-        tableSize = instance.childCount;
-        renderFromInstance = &instance.renderFromInstance;
-    }
+    if (!SYCLResolveInstance(table, tableSize, hit.hit, renderFromInstance))
+        return {};
     if (!table || hit.hit.geomID >= unsigned(tableSize))
         return {};
     const SyclGPUHitInfo &info = table[hit.hit.geomID];
-    if (!info.triMesh)
-        return {};
+    const SyclBatchTriangle *batchTriangle = nullptr;
+    const TriangleMesh *mesh = info.triMesh;
     int triIndex;
-    if (info.type == SyclGPUHitInfo::Type::NativeTriangle)
+    if (info.type == SyclGPUHitInfo::Type::NativeTriangleBatch &&
+        hit.hit.primID < unsigned(info.batchTriangleCount)) {
+        batchTriangle = &info.batchTriangles[hit.hit.primID];
+        mesh = batchTriangle->mesh;
+        triIndex = batchTriangle->triangleIndex;
+    } else if (info.type == SyclGPUHitInfo::Type::NativeTriangle && mesh)
         triIndex = info.triIndex;
-    else if (info.type == SyclGPUHitInfo::Type::NativeTriangleMesh &&
-             hit.hit.primID < unsigned(info.triMesh->nTriangles))
+    else if (info.type == SyclGPUHitInfo::Type::NativeTriangleMesh && mesh &&
+             hit.hit.primID < unsigned(mesh->nTriangles))
         triIndex = int(hit.hit.primID);
     else
         return {};
@@ -114,8 +139,13 @@ PBRT_CPU_GPU inline pstd::optional<SurfaceInteraction> SYCLTriangleInteraction(
     if (renderFromInstance)
         wo = renderFromInstance->ApplyInverse(wo);
     SurfaceInteraction intr =
-        Triangle::InteractionFromIntersection(info.triMesh, triIndex, ti, ray.time, wo);
-    if (info.type == SyclGPUHitInfo::Type::NativeTriangle) {
+        Triangle::InteractionFromIntersection(mesh, triIndex, ti, ray.time, wo);
+    if (batchTriangle) {
+        intr.material = batchTriangle->material;
+        intr.areaLight = batchTriangle->areaLight;
+        if (batchTriangle->hasMediumTransition)
+            intr.mediumInterface = &batchTriangle->mediumInterface;
+    } else if (info.type == SyclGPUHitInfo::Type::NativeTriangle) {
         intr.material = info.material;
         intr.areaLight = info.areaLight;
         if (info.hasMediumTransition)
@@ -139,13 +169,21 @@ PBRT_CPU_GPU inline pstd::optional<SurfaceInteraction> SYCLTriangleInteraction(
 PBRT_CPU_GPU inline SurfaceInteraction SYCLUserInteraction(
     const SyclGPUHitInfo *table, int tableSize, const RTCHit &hit,
     SurfaceInteraction intr) {
-    if (hit.instID[0] != RTC_INVALID_GEOMETRY_ID) {
-        unsigned int instanceID = hit.instID[0];
-        CHECK_LT(instanceID, unsigned(tableSize));
-        CHECK(table[instanceID].type == SyclGPUHitInfo::Type::Instance);
-        intr = table[instanceID].renderFromInstance(intr);
-    }
+    const Transform *renderFromInstance = nullptr;
+    bool valid = SYCLResolveInstance(table, tableSize, hit, renderFromInstance);
+    CHECK(valid);
+    if (renderFromInstance)
+        intr = (*renderFromInstance)(intr);
     return intr;
+}
+
+PBRT_CPU_GPU inline bool SYCLIsUserHit(const SyclGPUHitInfo *table, int tableSize,
+                                       const RTCHit &hit) {
+    const Transform *renderFromInstance = nullptr;
+    if (!SYCLResolveInstance(table, tableSize, hit, renderFromInstance))
+        return false;
+    return table && hit.geomID < unsigned(tableSize) &&
+           table[hit.geomID].type == SyclGPUHitInfo::Type::UserPrimitive;
 }
 #endif
 
@@ -186,20 +224,26 @@ RTC_SYCL_INDIRECTLY_CALLABLE void SYCLTriangleAlphaFilter(
     const auto *data = static_cast<const SyclTriangleFilterData *>(args->geometryUserPtr);
     const auto *hit = reinterpret_cast<const RTCHit *>(args->hit);
     CHECK(data && args->N == 1 && hit->primID < unsigned(data->primitiveCount));
-    if (!data->activeTriangles[hit->primID]) {
+    if (!data->batchTriangles && !data->activeTriangles[hit->primID]) {
         args->valid[0] = 0;
         return;
     }
-    FloatTexture alpha = data->alphaTextures[hit->primID];
+    const SyclBatchTriangle *batchTriangle =
+        data->batchTriangles ? &data->batchTriangles[hit->primID] : nullptr;
+    FloatTexture alpha =
+        batchTriangle ? batchTriangle->alpha : data->alphaTextures[hit->primID];
     if (!alpha)
         return;
     const auto *rtcRay = reinterpret_cast<const RTCRay *>(args->ray);
     Ray ray(Point3f(rtcRay->org_x, rtcRay->org_y, rtcRay->org_z),
             Vector3f(rtcRay->dir_x, rtcRay->dir_y, rtcRay->dir_z), rtcRay->time);
-    int triangle = data->triangleIndex >= 0 ? data->triangleIndex : int(hit->primID);
+    const TriangleMesh *mesh = batchTriangle ? batchTriangle->mesh : data->mesh;
+    int triangle = batchTriangle ? batchTriangle->triangleIndex
+                                 : (data->triangleIndex >= 0 ? data->triangleIndex
+                                                             : int(hit->primID));
     TriangleIntersection ti{1 - hit->u - hit->v, hit->u, hit->v, rtcRay->tfar};
     SurfaceInteraction intr =
-        Triangle::InteractionFromIntersection(data->mesh, triangle, ti, ray.time, -ray.d);
+        Triangle::InteractionFromIntersection(mesh, triangle, ti, ray.time, -ray.d);
     if (!SYCLHitPassesAlpha(alpha, intr, ray, ti.t))
         args->valid[0] = 0;
 }
@@ -211,9 +255,8 @@ RTC_SYCL_INDIRECTLY_CALLABLE void SYCLUserGeomIntersectCallback(
         const RTCIntersectFunctionNArguments *args) {
     if (!args->valid[0]) return;
 
-    const auto *geom =
-        static_cast<const EmbreeAccelerationStructure::GeometryData *>(
-            args->geometryUserPtr);
+    const auto *geom = &static_cast<const EmbreeAccelerationStructure::GeometryData *>(
+        args->geometryUserPtr)[args->primID];
     const auto *ctx =
         reinterpret_cast<const SYCLUserGeomContext *>(args->context);
     auto *rayhit = reinterpret_cast<RTCRayHit *>(args->rayhit);
@@ -255,6 +298,9 @@ RTC_SYCL_INDIRECTLY_CALLABLE void SYCLUserGeomIntersectCallback(
     rayhit->hit.geomID   = args->geomID;
     rayhit->hit.primID   = args->primID;
     rayhit->hit.instID[0] = args->context->instID[0];
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+    rayhit->hit.instPrimID[0] = args->context->instPrimID[0];
+#endif
     rayhit->hit.Ng_x     = si->intr.n.x;
     rayhit->hit.Ng_y     = si->intr.n.y;
     rayhit->hit.Ng_z     = si->intr.n.z;
@@ -265,9 +311,8 @@ RTC_SYCL_INDIRECTLY_CALLABLE void SYCLUserGeomOccludedCallback(
         const RTCOccludedFunctionNArguments *args) {
     if (!args->valid[0]) return;
 
-    const auto *geom =
-        static_cast<const EmbreeAccelerationStructure::GeometryData *>(
-            args->geometryUserPtr);
+    const auto *geom = &static_cast<const EmbreeAccelerationStructure::GeometryData *>(
+        args->geometryUserPtr)[args->primID];
     auto *rtcRay = reinterpret_cast<RTCRay *>(args->ray);
 
     Ray r;
@@ -376,6 +421,9 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                 rayhit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
                 rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
                 rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+                rayhit.hit.instPrimID[0] = RTC_INVALID_GEOMETRY_ID;
+#endif
 
                 if (hasUserGeom) {
                     SYCLUserGeomContext ctx;
@@ -418,7 +466,8 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                     return;
                 }
 
-                if (hasUserGeom && userHitValid) {
+                if (hasUserGeom && userHitValid &&
+                    SYCLIsUserHit(gpuHitInfo, gpuHitInfoSize, rayhit.hit)) {
                     const ShapeIntersection &si = userHit;
                     SurfaceInteraction intr = SYCLUserInteraction(
                         gpuHitInfo, gpuHitInfoSize, rayhit.hit, si.intr);
@@ -550,6 +599,9 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                     rayhit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
                     rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
                     rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+                    rayhit.hit.instPrimID[0] = RTC_INVALID_GEOMETRY_ID;
+#endif
 
                     if (hasUserGeom) {
                         SYCLUserGeomContext ctx;
@@ -582,7 +634,8 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                         auto triangle = SYCLTriangleInteraction(gpuHitInfo, gpuHitInfoSize,
                                                                 rayhit, ray);
                         if (!triangle) {
-                            if (hasUserGeom && userHitValid) {
+                            if (hasUserGeom && userHitValid &&
+                                SYCLIsUserHit(gpuHitInfo, gpuHitInfoSize, rayhit.hit)) {
                                 const ShapeIntersection &si = userHit;
                                 SurfaceInteraction intr = SYCLUserInteraction(
                                     gpuHitInfo, gpuHitInfoSize, rayhit.hit, si.intr);
@@ -737,6 +790,9 @@ void SyclAggregate::IntersectOneRandom(
                     rayhit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
                     rayhit.hit.primID = RTC_INVALID_GEOMETRY_ID;
                     rayhit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+                    rayhit.hit.instPrimID[0] = RTC_INVALID_GEOMETRY_ID;
+#endif
 
                     if (hasUserGeom) {
                         SYCLUserGeomContext ctx;
@@ -767,7 +823,8 @@ void SyclAggregate::IntersectOneRandom(
                     auto triangle = SYCLTriangleInteraction(gpuHitInfo, gpuHitInfoSize,
                                                             rayhit, r);
                     if (!triangle) {
-                        if (hasUserGeom && userHitValid[index]) {
+                        if (hasUserGeom && userHitValid[index] &&
+                            SYCLIsUserHit(gpuHitInfo, gpuHitInfoSize, rayhit.hit)) {
                             const ShapeIntersection &si = userHits[index];
                             SurfaceInteraction intr = SYCLUserInteraction(
                                 gpuHitInfo, gpuHitInfoSize, rayhit.hit, si.intr);

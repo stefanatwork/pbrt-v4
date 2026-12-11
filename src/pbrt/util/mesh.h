@@ -81,7 +81,7 @@ struct HashIntPair {
 
 struct TriQuadMesh {
     // TriQuadMesh Public Methods
-    static TriQuadMesh ReadPLY(const std::string &filename);
+    static TriQuadMesh ReadPLY(const std::string &filename, bool triangulate = false);
 
     void ConvertToOnlyTriangles();
     void ComputeNormals();

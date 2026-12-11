@@ -248,6 +248,8 @@ std::string BilinearPatchMesh::ToString() const {
 struct FaceCallbackContext {
     int face[4];
     std::vector<int> triIndices, quadIndices;
+    std::vector<int> faceSizes;
+    bool trackFaceSizes = false;
 };
 
 void rply_message_callback(p_ply ply, const char *message) {
@@ -279,6 +281,8 @@ int rply_face_callback(p_ply_argument argument) {
     long length, value_index;
     ply_get_argument_property(argument, nullptr, &length, &value_index);
 
+    if (value_index < 0 && context->trackFaceSizes)
+        context->faceSizes.push_back(int(length));
     if (length != 3 && length != 4) {
         Warning("plymesh: Ignoring face with %i vertices (only triangles and quads "
                 "are supported!)",
@@ -319,7 +323,7 @@ int rply_faceindex_callback(p_ply_argument argument) {
     return 1;
 }
 
-TriQuadMesh TriQuadMesh::ReadPLY(const std::string &filename) {
+TriQuadMesh TriQuadMesh::ReadPLY(const std::string &filename, bool triangulate) {
     TriQuadMesh mesh;
 
     p_ply ply = ply_open(filename.c_str(), rply_message_callback, 0, nullptr);
@@ -397,8 +401,10 @@ TriQuadMesh TriQuadMesh::ReadPLY(const std::string &filename) {
         ErrorExit("%s: vertex indices not found in PLY file", filename);
 
     if (ply_set_read_cb(ply, "face", "face_indices", rply_faceindex_callback,
-                        &mesh.faceIndices, 0) != 0)
+                        &mesh.faceIndices, 0) != 0) {
         mesh.faceIndices.reserve(faceCount);
+        context.trackFaceSizes = triangulate;
+    }
 
     if (ply_read(ply) == 0)
         ErrorExit("%s: unable to read the contents of PLY file", filename);
@@ -418,6 +424,27 @@ TriQuadMesh TriQuadMesh::ReadPLY(const std::string &filename) {
             ErrorExit("plymesh: Vertex index %i is out of bounds! "
                       "Valid range is [0..%i)",
                       idx, int(mesh.p.size()));
+
+    if (triangulate && !mesh.quadIndices.empty()) {
+        if (!mesh.faceIndices.empty()) {
+            CHECK_EQ(context.faceSizes.size(), mesh.faceIndices.size());
+            std::vector<int> triFaceIndices, quadFaceIndices;
+            triFaceIndices.reserve(mesh.triIndices.size() / 3 +
+                                   mesh.quadIndices.size() / 2);
+            for (size_t i = 0; i < context.faceSizes.size(); ++i) {
+                if (context.faceSizes[i] == 3)
+                    triFaceIndices.push_back(mesh.faceIndices[i]);
+                else if (context.faceSizes[i] == 4) {
+                    quadFaceIndices.push_back(mesh.faceIndices[i]);
+                    quadFaceIndices.push_back(mesh.faceIndices[i]);
+                }
+            }
+            triFaceIndices.insert(triFaceIndices.end(), quadFaceIndices.begin(),
+                                  quadFaceIndices.end());
+            mesh.faceIndices = std::move(triFaceIndices);
+        }
+        mesh.ConvertToOnlyTriangles();
+    }
 
     return mesh;
 }
