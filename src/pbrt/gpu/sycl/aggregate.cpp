@@ -353,6 +353,9 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                         (void*)traversable, nRays, (unsigned)featureMask, (int)hasUserGeom);
 
             SYCLParallelForTraversal<SyclKernel_IntersectClosest>("SYCL IntersectClosest Traversal+Classify", nRays, featureMask, [=](int index, uint32_t feats) {
+                // Derive this from the specialization constant to fold callback dispatch.
+                const bool hasUserGeom =
+                    feats & RTC_FEATURE_FLAG_USER_GEOMETRY_CALLBACK_IN_ARGUMENTS;
                 const RayWorkItem r = (*rayQueue)[index];
                 ShapeIntersection userHit;
                 int userHitValid = 0;
@@ -457,8 +460,9 @@ void SyclAggregate::IntersectShadow(int maxRays, ShadowRayQueue *shadowRayQueue,
         if (embree->HasSYCLGPUTraversal()) {
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
-            bool hasUserGeom = embree->HasSYCLUserGeometry();
             SYCLParallelForTraversal<SyclKernel_IntersectShadow>("SYCL IntersectShadow", shadowRayQueue->Size(), featureMask, [=](int index, uint32_t feats) {
+                                const bool hasUserGeom =
+                                    feats & RTC_FEATURE_FLAG_USER_GEOMETRY_CALLBACK_IN_ARGUMENTS;
                                 const ShadowRayWorkItem w = (*shadowRayQueue)[index];
                                 RTCRay rtcRay;
                                 rtcRay.org_x = w.ray.o.x;
@@ -509,11 +513,12 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                 return;
             RTCTraversable traversable = embree->GetSYCLTraversable();
             RTCFeatureFlags featureMask = embree->GetSYCLFeatureMask();
-            bool hasUserGeom = embree->HasSYCLUserGeometry();
             const SyclGPUHitInfo *gpuHitInfo = embree->GetGPUHitInfoTable();
             int gpuHitInfoSize = embree->GetGPUHitInfoTableSize();
 
             SYCLParallelForTraversal<SyclKernel_IntersectShadowTr>("SYCL IntersectShadowTr", nRays, featureMask, [=](int index, uint32_t feats) {
+                const bool hasUserGeom =
+                    feats & RTC_FEATURE_FLAG_USER_GEOMETRY_CALLBACK_IN_ARGUMENTS;
                 const ShadowRayWorkItem w = (*shadowRayQueue)[index];
                 ShapeIntersection userHit;
                 int userHitValid = 0;
@@ -703,6 +708,8 @@ void SyclAggregate::IntersectOneRandom(
                 LOG_FATAL("Unable to allocate SYCL shared buffer for subsurface traversal.");
 
             SYCLParallelForTraversal<SyclKernel_IntersectOneRandom>("SYCL IntersectOneRandom", nRays, featureMask, [=](int index, uint32_t feats) {
+                const bool hasUserGeom =
+                    feats & RTC_FEATURE_FLAG_USER_GEOMETRY_CALLBACK_IN_ARGUMENTS;
                 const SubsurfaceScatterWorkItem &w = (*subsurfaceScatterQueue)[index];
                 uint64_t seed = Hash(w.p0, w.p1);
                 WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
