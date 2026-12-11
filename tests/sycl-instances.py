@@ -15,7 +15,7 @@ parser.add_argument("--optix", action="store_true")
 parser.add_argument("--case", action="append",
                     choices=("mixed", "medium", "subsurface", "triangle-metadata",
                              "user-groups", "instance-array", "many-instances",
-                             "subsurface-array"))
+                             "subsurface-array", "large-triangle-metadata"))
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 
@@ -178,10 +178,48 @@ AttributeEnd
 ''' + floor
 
 
+def subdivided_mesh(points, indices, levels):
+    points = list(points)
+    triangles = [tuple(indices[i:i + 3]) for i in range(0, len(indices), 3)]
+    for _ in range(levels):
+        refined = []
+        for a, b, c in triangles:
+            mids = []
+            for u, v in ((a, b), (b, c), (c, a)):
+                mids.append(len(points))
+                points.append(tuple((x + y) / 2 for x, y in zip(points[u], points[v])))
+            ab, bc, ca = mids
+            refined.extend(((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)))
+        triangles = refined
+    p = " ".join(str(x) for point in points for x in point)
+    idx = " ".join(str(x) for tri in triangles for x in tri)
+    return f'Shape "trianglemesh" "integer indices" [{idx}] "point3 P" [{p}]\n'
+
+
+large_light = subdivided_mesh(
+    [(-1, 3, -2), (1, 3, -2), (1, 3, 1), (-1, 3, 1)], [0, 1, 2, 0, 2, 3], 4)
+large_boundary = subdivided_mesh(
+    [(-2, -2, -1), (2, -2, -1), (2, 2, -1), (-2, 2, -1),
+     (-2, -2, 1), (2, -2, 1), (2, 2, 1), (-2, 2, 1)],
+    [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+     1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7], 3)
+large_triangle_metadata = '''
+MakeNamedMedium "clear" "string type" ["homogeneous"]
+    "rgb sigma_a" [0 0 0] "rgb sigma_s" [0 0 0]
+AttributeBegin
+AreaLightSource "diffuse" "rgb L" [15 14 13] "bool twosided" [true]
+Material "diffuse" "rgb reflectance" [0.5 0.5 0.5]
+''' + large_light + '''AttributeEnd
+AttributeBegin
+MediumInterface "clear" ""
+Material "interface"
+''' + large_boundary + 'AttributeEnd\n' + floor
+
 for name, text, spp, threshold in (
     ("mixed", surface, 32, 0.001),
     ("medium", boundary + surface, 32, 0.001),
     ("triangle-metadata", triangle_metadata, 32, 0.001),
+    ("large-triangle-metadata", large_triangle_metadata, 32, 0.001),
     ("user-groups", grouped_surface, 32, 0.001),
     ("instance-array", instance_array, 32, 0.001),
     ("many-instances", many_instances, 8, 0.001),

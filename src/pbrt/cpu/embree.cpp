@@ -1119,6 +1119,19 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 }
             }
 
+            size_t remainingMaterials = 0;
+            for (const auto &me : meshGeomEntries) {
+                if (me.geomID == RTC_INVALID_GEOMETRY_ID ||
+                    me.geomID >= (unsigned int)gpuHitInfoTableSize)
+                    continue;
+                int nTri = meshGroups[me.groupIndex].mesh->nTriangles;
+                CHECK_GE(nTri, 0);
+                CHECK_LE(size_t(nTri), SIZE_MAX / sizeof(Material) - remainingMaterials);
+                remainingMaterials += size_t(nTri);
+            }
+            Material *materialBlock = nullptr;
+            size_t materialBlockRemaining = 0;
+
             // Fill NativeTriangleMesh entries for mesh-grouped geometries.
             for (const auto &me : meshGeomEntries) {
                 if (me.geomID == RTC_INVALID_GEOMETRY_ID ||
@@ -1129,19 +1142,51 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 info.triMesh = group.mesh;
 
                 int nTri = group.mesh->nTriangles;
-                Material *matsArr = pbrt_sycl::malloc_shared<Material>(nTri, queue);
-                Light *alsArr = pbrt_sycl::malloc_shared<Light>(nTri, queue);
-                bool *hasMedArr = pbrt_sycl::malloc_shared<bool>(nTri, queue);
-                MediumInterface *medArr =
-                    pbrt_sycl::malloc_shared<MediumInterface>(nTri, queue);
-                if (!matsArr || !alsArr || !hasMedArr || !medArr)
+                bool hasAreaLights = false, hasMediumTransitions = false;
+                for (int primIdx : group.primIndices) {
+                    if (const auto *gp =
+                            prims[primIdx].CastOrNullptr<GeometricPrimitive>()) {
+                        hasAreaLights |= bool(gp->GetAreaLight());
+                        hasMediumTransitions |=
+                            gp->GetMediumInterface().IsMediumTransition();
+                    }
+                }
+                size_t count = size_t(nTri);
+                if (count > materialBlockRemaining) {
+                    constexpr size_t blockCapacity = 64 * 1024 / sizeof(Material);
+                    size_t capacity = std::max(count, std::min(blockCapacity, remainingMaterials));
+                    materialBlock = pbrt_sycl::malloc_shared<Material>(capacity, queue);
+                    if (!materialBlock)
+                        LOG_FATAL("Failed to allocate per-triangle material metadata for SYCL");
+                    gpuPerMeshArrays.push_back(materialBlock);
+                    materialBlockRemaining = capacity;
+                }
+                Material *matsArr = count ? materialBlock : nullptr;
+                if (count)
+                    materialBlock += count;
+                materialBlockRemaining -= count;
+                remainingMaterials -= count;
+                Light *alsArr = hasAreaLights ? pbrt_sycl::malloc_shared<Light>(nTri, queue)
+                                              : nullptr;
+                bool *hasMedArr = hasMediumTransitions
+                                      ? pbrt_sycl::malloc_shared<bool>(nTri, queue)
+                                      : nullptr;
+                MediumInterface *medArr = hasMediumTransitions
+                                              ? pbrt_sycl::malloc_shared<MediumInterface>(
+                                                    nTri, queue)
+                                              : nullptr;
+                if ((hasAreaLights && !alsArr) ||
+                    (hasMediumTransitions && (!hasMedArr || !medArr)))
                     LOG_FATAL("Failed to allocate per-triangle metadata arrays for SYCL");
 
                 for (int ti = 0; ti < nTri; ++ti) {
                     new (&matsArr[ti]) Material{};
-                    new (&alsArr[ti]) Light{};
-                    hasMedArr[ti] = false;
-                    new (&medArr[ti]) MediumInterface{};
+                    if (alsArr)
+                        new (&alsArr[ti]) Light{};
+                    if (hasMedArr) {
+                        hasMedArr[ti] = false;
+                        new (&medArr[ti]) MediumInterface{};
+                    }
                 }
                 for (int k = 0; k < (int)group.primIndices.size(); ++k) {
                     int primIdx = group.primIndices[k];
@@ -1150,9 +1195,12 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                     if (const GeometricPrimitive *gp =
                             prim.CastOrNullptr<GeometricPrimitive>()) {
                         matsArr[triIdx]   = gp->GetMaterial();
-                        alsArr[triIdx]    = gp->GetAreaLight();
-                        medArr[triIdx]    = gp->GetMediumInterface();
-                        hasMedArr[triIdx] = gp->GetMediumInterface().IsMediumTransition();
+                        if (alsArr)
+                            alsArr[triIdx] = gp->GetAreaLight();
+                        if (hasMedArr) {
+                            medArr[triIdx] = gp->GetMediumInterface();
+                            hasMedArr[triIdx] = gp->GetMediumInterface().IsMediumTransition();
+                        }
                     } else if (const SimplePrimitive *sp =
                                    prim.CastOrNullptr<SimplePrimitive>()) {
                         matsArr[triIdx] = sp->GetMaterial();
@@ -1164,10 +1212,12 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 info.hasMediumTransitions = hasMedArr;
                 info.mediumInterfaces    = medArr;
 
-                gpuPerMeshArrays.push_back(matsArr);
-                gpuPerMeshArrays.push_back(alsArr);
-                gpuPerMeshArrays.push_back(hasMedArr);
-                gpuPerMeshArrays.push_back(medArr);
+                if (alsArr)
+                    gpuPerMeshArrays.push_back(alsArr);
+                if (hasMedArr) {
+                    gpuPerMeshArrays.push_back(hasMedArr);
+                    gpuPerMeshArrays.push_back(medArr);
+                }
             }
         }
     }
