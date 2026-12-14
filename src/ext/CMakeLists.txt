@@ -130,6 +130,9 @@ set (EMBREE_SYCL_SUPPORT ${PBRT_BUILD_SYCL_BACKEND} CACHE BOOL "" FORCE)
 set (EMBREE_TESTING_INSTALL_DEPENDENCIES OFF CACHE BOOL "" FORCE)
 set (EMBREE_ZIP_MODE OFF CACHE BOOL "" FORCE)
 set (EMBREE_TBB_SUPPORT OFF CACHE BOOL "" FORCE)
+# pbrt offsets spawned rays itself; Embree's radius-based cutoff also drops
+# valid intersections with nearby curves.
+set (EMBREE_CURVE_SELF_INTERSECTION_AVOIDANCE_FACTOR 0.0 CACHE STRING "" FORCE)
 
 add_subdirectory (embree)
 

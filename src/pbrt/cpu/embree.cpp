@@ -899,7 +899,7 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
 #endif
 
     for (size_t gi = 0; gi < curveGroups.size(); ++gi) {
-        const CurveGroup &group = curveGroups[gi];
+        CurveGroup &group = curveGroups[gi];
         size_t nCurves = group.primIndices.size();
         RTCGeometry rtcGeom = rtcNewGeometry(
             device, group.ribbon ? RTC_GEOMETRY_TYPE_NORMAL_ORIENTED_BEZIER_CURVE
@@ -927,8 +927,35 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
         if (!vertices || !indices || (group.ribbon && !normals))
             ErrorExit("Failed to allocate Embree curve buffers");
 
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+        bool needsCurveFilter = false;
+        if (useSYCL) {
+            group.syclCurves =
+                pbrt_sycl::malloc_shared<SyclCurvePrimitive>(nCurves, GetSYCLQueue());
+            if (!group.syclCurves)
+                LOG_FATAL("Failed to allocate SYCL curve metadata");
+            gpuPerMeshArrays.push_back(group.syclCurves);
+        }
+#endif
         for (size_t ci = 0; ci < nCurves; ++ci) {
-            const Curve *curve = GetCurveShape(prims[group.primIndices[ci]]);
+            const Primitive &prim = prims[group.primIndices[ci]];
+            const Curve *curve = GetCurveShape(prim);
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+            if (useSYCL) {
+                auto *info = new (&group.syclCurves[ci]) SyclCurvePrimitive();
+                info->curve = curve;
+                if (const auto *gp = prim.CastOrNullptr<GeometricPrimitive>()) {
+                    info->material = gp->GetMaterial();
+                    info->areaLight = gp->GetAreaLight();
+                    info->mediumInterface = gp->GetMediumInterface();
+                    info->hasMediumTransition =
+                        gp->GetMediumInterface().IsMediumTransition();
+                    info->alpha = gp->GetAlphaTexture();
+                    needsCurveFilter |= bool(info->alpha);
+                } else
+                    info->material = prim.Cast<SimplePrimitive>()->GetMaterial();
+            }
+#endif
             Point3f cp[4];
             Float width[4];
             curve->GetEmbreeControlPoints(cp);
@@ -950,12 +977,31 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 }
             }
         }
+#if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
+        if (useSYCL && needsCurveFilter) {
+            auto *filter =
+                pbrt_sycl::malloc_shared<SyclCurveFilterData>(1, GetSYCLQueue());
+            if (!filter)
+                LOG_FATAL("Failed to allocate SYCL curve filter metadata");
+            new (filter) SyclCurveFilterData{SyclFilterType::Curve, int(nCurves),
+                                             group.syclCurves};
+            syclUserGeometryAllocations.push_back(filter);
+            rtcSetGeometryUserData(rtcGeom, filter);
+            rtcSetGeometryEnableFilterFunctionFromArguments(rtcGeom, true);
+            syclFeatureMask = RTCFeatureFlags(
+                syclFeatureMask | RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS);
+        }
+#endif
         rtcCommitGeometry(rtcGeom);
         unsigned int geomID = rtcAttachGeometry(scene, rtcGeom);
         rtcReleaseGeometry(rtcGeom);
         if (geomID == RTC_INVALID_GEOMETRY_ID)
             ErrorExit("Failed to attach grouped Embree curve geometry");
         curveGeomToGroup[geomID] = gi;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+        if (useSYCL)
+            LOG_VERBOSE("SYCL curve geometry group: %d primitives", int(nCurves));
+#endif
     }
 
 #if defined(PBRT_BUILD_SYCL_BACKEND) && PBRT_HAVE_SYCL_HEADERS
@@ -1027,8 +1073,9 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 auto *filter = pbrt_sycl::malloc_shared<SyclTriangleFilterData>(1, queue);
                 if (!filter)
                     LOG_FATAL("Failed to allocate SYCL triangle batch filter metadata");
-                new (filter) SyclTriangleFilterData{nullptr, -1,      int(count),
-                                                    nullptr, nullptr, batch.triangles};
+                new (filter) SyclTriangleFilterData{
+                    SyclFilterType::Triangle, nullptr, -1, int(count), nullptr, nullptr,
+                    batch.triangles};
                 syclUserGeometryAllocations.push_back(filter);
                 rtcSetGeometryUserData(rtcGeom, filter);
                 rtcSetGeometryEnableFilterFunctionFromArguments(rtcGeom, true);
@@ -1174,6 +1221,13 @@ EmbreeAccelerationStructure::EmbreeAccelerationStructure(
                 info.type = SyclGPUHitInfo::Type::NativeTriangleBatch;
                 info.batchTriangles = batch.triangles;
                 info.batchTriangleCount = int(batch.primIndices.size());
+            }
+            for (const auto &entry : curveGeomToGroup) {
+                const CurveGroup &group = curveGroups[entry.second];
+                SyclGPUHitInfo &info = gpuHitInfoTable[entry.first];
+                info.type = SyclGPUHitInfo::Type::NativeCurves;
+                info.curves = group.syclCurves;
+                info.curveCount = int(group.primIndices.size());
             }
             for (const auto &array : syclInstanceArrays) {
                 size_t count = array.primIndices.size();
@@ -1361,7 +1415,8 @@ void EmbreeAccelerationStructure::ConfigureSYCLTriangleFilter(
     auto *active = pbrt_sycl::malloc_shared<bool>(count, queue);
     if (!data || !alpha || !active)
         LOG_FATAL("Failed to allocate SYCL triangle alpha-filter metadata");
-    new (data) SyclTriangleFilterData{mesh, triangleIndex, count, alpha, active};
+    new (data) SyclTriangleFilterData{
+        SyclFilterType::Triangle, mesh, triangleIndex, count, alpha, active};
     for (int i = 0; i < count; ++i) {
         new (&alpha[i]) FloatTexture();
         active[i] = bool(triangles[i]);

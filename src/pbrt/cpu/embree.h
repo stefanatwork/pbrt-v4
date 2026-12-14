@@ -39,13 +39,31 @@ struct SyclBatchTriangle {
     FloatTexture alpha;
 };
 
+enum class SyclFilterType : uint8_t { Triangle, Curve };
+
 struct SyclTriangleFilterData {
+    SyclFilterType type = SyclFilterType::Triangle;
     const TriangleMesh *mesh = nullptr;
     int triangleIndex = -1;
     int primitiveCount = 0;
     const FloatTexture *alphaTextures = nullptr;
     const bool *activeTriangles = nullptr;
     const SyclBatchTriangle *batchTriangles = nullptr;
+};
+
+struct SyclCurvePrimitive {
+    const Curve *curve = nullptr;
+    Material material;
+    Light areaLight;
+    MediumInterface mediumInterface;
+    bool hasMediumTransition = false;
+    FloatTexture alpha;
+};
+
+struct SyclCurveFilterData {
+    SyclFilterType type = SyclFilterType::Curve;
+    int primitiveCount = 0;
+    const SyclCurvePrimitive *curves = nullptr;
 };
 
 struct SyclGPUHitInfo;
@@ -64,6 +82,7 @@ struct SyclGPUHitInfo {
         UserPrimitive,       // Embree user geometry, indexed by primitive ID
         NativeTriangleMesh,  // One Embree geom per entire TriangleMesh (grouped path)
         NativeTriangleBatch,
+        NativeCurves,
         Instance,
         InstanceArray,
         Unknown,
@@ -89,6 +108,8 @@ struct SyclGPUHitInfo {
     const MediumInterface *mediumInterfaces = nullptr;
     const SyclBatchTriangle *batchTriangles = nullptr;
     int batchTriangleCount = 0;
+    const SyclCurvePrimitive *curves = nullptr;
+    int curveCount = 0;
 
     const SyclGPUHitInfo *children = nullptr;
     int childCount = 0;
@@ -154,6 +175,9 @@ class EmbreeAccelerationStructure {
     struct CurveGroup {
         std::vector<int> primIndices;
         bool ribbon = false;
+#if defined(PBRT_BUILD_SYCL_BACKEND)
+        SyclCurvePrimitive *syclCurves = nullptr;
+#endif
     };
 #if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
     struct MotionInstanceArray {

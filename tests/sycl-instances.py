@@ -15,7 +15,11 @@ parser.add_argument("--optix", action="store_true")
 parser.add_argument("--case", action="append",
                     choices=("mixed", "medium", "subsurface", "triangle-metadata",
                              "user-groups", "instance-array", "many-instances",
-                             "subsurface-array", "large-triangle-metadata"))
+                             "subsurface-array", "large-triangle-metadata",
+                             "curves", "curve-hair", "curve-alpha", "curve-bent",
+                             "curve-alpha-medium", "curve-textured-alpha",
+                             "curve-alpha-instance", "curve-alpha-overlap",
+                             "curve-near-ray"))
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 
@@ -215,6 +219,105 @@ MediumInterface "clear" ""
 Material "interface"
 ''' + large_boundary + 'AttributeEnd\n' + floor
 
+curve_shapes = '''
+AttributeBegin
+Translate -0.75 0 0
+Material "diffuse" "rgb reflectance" [0.8 0.15 0.1]
+Shape "curve" "string type" ["flat"] "float width" [0.45]
+    "integer splitdepth" [1]
+    "point3 P" [0 -1 0  0 -0.33 0  0 0.33 0  0 1 0]
+AttributeEnd
+AttributeBegin
+Translate 0 0 0
+Material "diffuse" "rgb reflectance" [0.1 0.7 0.2]
+Shape "curve" "string type" ["cylinder"] "float width" [0.45]
+    "integer splitdepth" [1]
+    "point3 P" [0 -1 0  0 -0.33 0  0 0.33 0  0 1 0]
+AttributeEnd
+AttributeBegin
+Translate 0.75 0 0
+Material "diffuse" "rgb reflectance" [0.1 0.2 0.8]
+Shape "curve" "string type" ["ribbon"] "float width" [0.45]
+    "normal N" [0 0 -1  0 0 -1] "integer splitdepth" [1]
+    "point3 P" [0 -1 0  0 -0.33 0  0 0.33 0  0 1 0]
+AttributeEnd
+'''
+curve_instances = 'ObjectBegin "curves"\n' + curve_shapes + '''ObjectEnd
+AttributeBegin
+Translate -0.8 0 0
+Scale 0.65 0.8 0.8
+ObjectInstance "curves"
+AttributeEnd
+AttributeBegin
+Translate 0.8 0 0.2
+Rotate 12 0 1 0
+Scale 0.65 0.8 0.8
+ObjectInstance "curves"
+AttributeEnd
+''' + floor
+curve_hair = '''
+Material "hair" "float eumelanin" [1.3] "float beta_m" [0.3]
+    "float beta_n" [0.3]
+Shape "curve" "string type" ["cylinder"] "float width" [0.8]
+    "integer splitdepth" [1]
+    "point3 P" [0 -1 0  0 -0.33 0  0 0.33 0  0 1 0]
+''' + floor
+curve_bent = '''
+Material "hair" "float eumelanin" [1.3] "float beta_m" [0.35]
+    "float beta_n" [0.3]
+Shape "curve" "string type" ["cylinder"] "float width0" [0.15] "float width1" [0.65]
+    "integer splitdepth" [2]
+    "point3 P" [-0.5 -1 0  0.8 -0.5 0.2  -0.8 0.5 -0.2  0.5 1 0]
+''' + floor
+transparent_curve = '''
+AttributeBegin
+Translate 0 0 -0.5
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "curve" "string type" ["flat"] "float width" [1.4]
+    "float alpha" [0] "integer splitdepth" [1]
+    "point3 P" [0 -1.2 0  0 -0.4 0  0 0.4 0  0 1.2 0]
+AttributeEnd
+'''
+curve_alpha = curve_instances + transparent_curve
+curve_alpha_instance = curve_instances.replace("ObjectEnd", transparent_curve + "ObjectEnd", 1)
+curve_textured_alpha = '''
+Texture "curve-mask" "float" "checkerboard" "float uscale" [4] "float vscale" [2]
+''' + curve_alpha.replace('"float alpha" [0]', '"texture alpha" ["curve-mask"]')
+curve_alpha_overlap = '''Film "rgb" "bool savefp16" [false]
+    "integer xresolution" [64] "integer yresolution" [64]
+Sampler "halton"
+Integrator "volpath" "integer maxdepth" [1]
+LookAt 0 0 -6  0 0 0  0 1 0
+Camera "perspective" "float fov" [40]
+WorldBegin
+LightSource "point" "point3 from" [-2 2 -3] "rgb I" [30 30 30]
+Texture "curve-mask" "float" "checkerboard" "float uscale" [4] "float vscale" [2]
+Material "diffuse" "rgb reflectance" [0.7 0.7 0.7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3]
+    "point3 P" [-4 -4 0  4 -4 0  4 4 0  -4 4 0]
+AttributeBegin
+Translate -1 1 -1.5
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "curve" "string type" ["flat"] "float width" [1]
+    "texture alpha" ["curve-mask"] "integer splitdepth" [1]
+    "point3 P" [0 -1.2 0  0 -0.4 0  0 0.4 0  0 1.2 0]
+AttributeEnd
+'''
+curve_near_ray = '''Film "rgb" "bool savefp16" [false]
+    "integer xresolution" [1] "integer yresolution" [1]
+Sampler "halton"
+Integrator "volpath" "integer maxdepth" [0]
+LookAt 0.267284811 -0.40405321 -0.13039827  -2 3 -3  0 1 0
+Camera "perspective" "float fov" [1]
+WorldBegin
+LightSource "infinite" "rgb L" [1 1 1]
+Material "diffuse" "rgb reflectance" [0 0 0]
+Translate 0 0 -0.5
+Shape "curve" "string type" ["flat"] "float width" [1.4]
+    "integer splitdepth" [1]
+    "point3 P" [0 -1.2 0  0 -0.4 0  0 0.4 0  0 1.2 0]
+'''
+
 for name, text, spp, threshold in (
     ("mixed", surface, 32, 0.001),
     ("medium", boundary + surface, 32, 0.001),
@@ -223,13 +326,24 @@ for name, text, spp, threshold in (
     ("user-groups", grouped_surface, 32, 0.001),
     ("instance-array", instance_array, 32, 0.001),
     ("many-instances", many_instances, 8, 0.001),
+    ("curves", curve_instances, 32, 0.01),
+    ("curve-hair", curve_hair, 32, 0.01),
+    ("curve-bent", curve_bent, 32, 0.05),
+    ("curve-alpha", curve_alpha, 32, 0.01),
+    ("curve-alpha-medium", boundary + curve_alpha, 32, 0.02),
+    ("curve-textured-alpha", curve_textured_alpha, 32, 0.005),
+    ("curve-alpha-instance", curve_alpha_instance, 32, 0.01),
+    ("curve-alpha-overlap", curve_alpha_overlap, 1, 0.000001),
+    ("curve-near-ray", curve_near_ray, 1, 0.000001),
     ("subsurface-array", subsurface_array, 32, 0.02),
     ("subsurface", subsurface, 1024, 0.01),
 ):
     if args.case and name not in args.case:
         continue
     scene = args.output / f"sycl-instances-{name}.pbrt"
-    scene.write_text(camera + text)
+    scene.write_text(text if name in ("curve-alpha-overlap", "curve-near-ray")
+                     else camera + text)
+    extra_args = ("--disable-pixel-jitter",) if name == "curve-near-ray" else ()
     if name == "subsurface-array":
         reference_scene = args.output / "sycl-instances-subsurface-direct.pbrt"
         reference_scene.write_text(camera + subsurface_direct)
@@ -238,12 +352,12 @@ for name, text, spp, threshold in (
         reference_name = "direct SYCL"
     else:
         reference = read_pfm(render(args.pbrt, args.output, "sycl-instances",
-                                     name, scene, "cpu", spp, 1))
+                                     name, scene, "cpu", spp, 1, extra_args=extra_args))
         reference_name = "CPU"
     for backend in (["sycl", "optix"] if args.optix else ["sycl"]):
         for run in (1, 2):
             image = render(args.pbrt, args.output, "sycl-instances",
-                           name, scene, backend, spp, run)
+                           name, scene, backend, spp, run, extra_args=extra_args)
             if name == "user-groups" and backend == "sycl":
                 log = image.with_suffix(".log").read_text()
                 if log.count("SYCL user geometry group: 4 primitives") != 1:
@@ -258,12 +372,31 @@ for name, text, spp, threshold in (
                 log = image.with_suffix(".log").read_text()
                 if log.count("SYCL instance array: 256 instances, 1 child scenes") != 1:
                     raise RuntimeError("large instance set was not grouped")
+            if name == "curves" and backend == "sycl":
+                log = image.with_suffix(".log").read_text()
+                if (log.count("SYCL curve geometry group: 4 primitives") != 1 or
+                        log.count("SYCL curve geometry group: 2 primitives") != 1 or
+                        log.count("SYCL instance array: 2 instances, 1 child scenes") != 1):
+                    raise RuntimeError("curve segments or instances were not grouped")
             if name == "subsurface-array" and backend == "sycl":
                 log = image.with_suffix(".log").read_text()
                 if log.count("SYCL instance array: 2 instances, 1 child scenes") != 1:
                     raise RuntimeError("subsurface instances were not grouped")
             gpu = read_pfm(image)
-            if name == "subsurface-array":
+            if (name in ("curve-alpha", "curve-alpha-medium", "curve-alpha-instance")
+                    and backend == "sycl" and run == 1):
+                reference_scene = args.output / f"sycl-instances-{name}-unmasked.pbrt"
+                reference_scene.write_text(camera +
+                                           (boundary if name == "curve-alpha-medium" else "") +
+                                           curve_instances)
+                unmasked = read_pfm(render(args.pbrt, args.output, "sycl-instances",
+                                           name + "-unmasked", reference_scene,
+                                           "sycl", spp, 1))
+                compare("transparent curve / absent curve", unmasked, gpu, 0.00001)
+            if name == "curve-near-ray":
+                if max(map(abs, reference)) > threshold or max(map(abs, gpu)) > threshold:
+                    raise RuntimeError(f"{name}: nearby curve was missed")
+            elif name == "subsurface-array":
                 # Direct and instanced shapes take different noisy paths at 32 spp.
                 def blocks(values):
                     return [sum(values[(y * 32 + x) * 3 + c]

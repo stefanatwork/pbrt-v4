@@ -166,6 +166,36 @@ PBRT_CPU_GPU inline pstd::optional<SurfaceInteraction> SYCLTriangleInteraction(
     return intr;
 }
 
+PBRT_CPU_GPU inline pstd::optional<SurfaceInteraction> SYCLNativeInteraction(
+    const SyclGPUHitInfo *table, int tableSize, const RTCRayHit &hit, const Ray &ray) {
+    if (auto triangle = SYCLTriangleInteraction(table, tableSize, hit, ray))
+        return triangle;
+    const Transform *renderFromInstance = nullptr;
+    if (!SYCLResolveInstance(table, tableSize, hit.hit, renderFromInstance) || !table ||
+        hit.hit.geomID >= unsigned(tableSize))
+        return {};
+    const SyclGPUHitInfo &info = table[hit.hit.geomID];
+    if (info.type != SyclGPUHitInfo::Type::NativeCurves ||
+        hit.hit.primID >= unsigned(info.curveCount))
+        return {};
+    const SyclCurvePrimitive &curve = info.curves[hit.hit.primID];
+    Ray localRay = ray;
+    if (renderFromInstance)
+        localRay = Ray(renderFromInstance->ApplyInverse(ray.o),
+                       renderFromInstance->ApplyInverse(ray.d), ray.time, ray.medium);
+    SurfaceInteraction intr =
+        curve.curve->InteractionFromEmbree(localRay, hit.ray.tfar, hit.hit.u);
+    intr.material = curve.material;
+    intr.areaLight = curve.areaLight;
+    if (curve.hasMediumTransition)
+        intr.mediumInterface = &curve.mediumInterface;
+    else
+        intr.medium = ray.medium;
+    if (renderFromInstance)
+        intr = (*renderFromInstance)(intr);
+    return intr;
+}
+
 PBRT_CPU_GPU inline SurfaceInteraction SYCLUserInteraction(
     const SyclGPUHitInfo *table, int tableSize, const RTCHit &hit,
     SurfaceInteraction intr) {
@@ -187,8 +217,7 @@ PBRT_CPU_GPU inline bool SYCLIsUserHit(const SyclGPUHitInfo *table, int tableSiz
 }
 #endif
 
-PBRT_CPU_GPU inline bool SYCLHitPassesAlpha(FloatTexture alpha,
-                                            const SurfaceInteraction &intr,
+PBRT_CPU_GPU inline bool SYCLHitPassesAlpha(FloatTexture alpha, TextureEvalContext intr,
                                             const Ray &ray, Float tHit) {
     if (!alpha)
         return true;
@@ -217,13 +246,34 @@ PBRT_CPU_GPU inline pstd::optional<ShapeIntersection> SYCLIntersectAlphaShape(
     }
 }
 
-RTC_SYCL_INDIRECTLY_CALLABLE void SYCLTriangleAlphaFilter(
+RTC_SYCL_INDIRECTLY_CALLABLE void SYCLGeometryAlphaFilter(
     const RTCFilterFunctionNArguments *args) {
     if (!args->valid[0])
         return;
-    const auto *data = static_cast<const SyclTriangleFilterData *>(args->geometryUserPtr);
+    CHECK(args->geometryUserPtr && args->N == 1);
+    const auto type = *static_cast<const SyclFilterType *>(args->geometryUserPtr);
     const auto *hit = reinterpret_cast<const RTCHit *>(args->hit);
-    CHECK(data && args->N == 1 && hit->primID < unsigned(data->primitiveCount));
+    const auto *rtcRay = reinterpret_cast<const RTCRay *>(args->ray);
+    Ray ray(Point3f(rtcRay->org_x, rtcRay->org_y, rtcRay->org_z),
+            Vector3f(rtcRay->dir_x, rtcRay->dir_y, rtcRay->dir_z), rtcRay->time);
+    if (type == SyclFilterType::Curve) {
+        const auto *data =
+            static_cast<const SyclCurveFilterData *>(args->geometryUserPtr);
+        CHECK(hit->primID < unsigned(data->primitiveCount));
+        const SyclCurvePrimitive &curve = data->curves[hit->primID];
+        if (curve.alpha) {
+            // Constructing a full SurfaceInteraction here can corrupt later SYCL hits.
+            TextureEvalContext intr;
+            curve.curve->AlphaGeometryFromEmbree(ray, rtcRay->tfar, hit->u, &intr.p,
+                                                 &intr.n, &intr.uv);
+            if (!SYCLHitPassesAlpha(curve.alpha, intr, ray, rtcRay->tfar))
+                args->valid[0] = 0;
+        }
+        return;
+    }
+    CHECK(type == SyclFilterType::Triangle);
+    const auto *data = static_cast<const SyclTriangleFilterData *>(args->geometryUserPtr);
+    CHECK(hit->primID < unsigned(data->primitiveCount));
     if (!data->batchTriangles && !data->activeTriangles[hit->primID]) {
         args->valid[0] = 0;
         return;
@@ -234,9 +284,6 @@ RTC_SYCL_INDIRECTLY_CALLABLE void SYCLTriangleAlphaFilter(
         batchTriangle ? batchTriangle->alpha : data->alphaTextures[hit->primID];
     if (!alpha)
         return;
-    const auto *rtcRay = reinterpret_cast<const RTCRay *>(args->ray);
-    Ray ray(Point3f(rtcRay->org_x, rtcRay->org_y, rtcRay->org_z),
-            Vector3f(rtcRay->dir_x, rtcRay->dir_y, rtcRay->dir_z), rtcRay->time);
     const TriangleMesh *mesh = batchTriangle ? batchTriangle->mesh : data->mesh;
     int triangle = batchTriangle ? batchTriangle->triangleIndex
                                  : (data->triangleIndex >= 0 ? data->triangleIndex
@@ -435,7 +482,7 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                     rtcInitIntersectArguments(&args);
                     args.feature_mask = (RTCFeatureFlags)feats;
                     if (feats & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS)
-                        args.filter = SYCLTriangleAlphaFilter;
+                        args.filter = SYCLGeometryAlphaFilter;
                     args.context = &ctx.base;
                     args.intersect = SYCLUserGeomIntersectCallback;
                     rtcTraversableIntersect1(traversable, &rayhit, &args);
@@ -444,7 +491,7 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                     rtcInitIntersectArguments(&args);
                     args.feature_mask = (RTCFeatureFlags)feats;
                     if (feats & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS)
-                        args.filter = SYCLTriangleAlphaFilter;
+                        args.filter = SYCLGeometryAlphaFilter;
                     rtcTraversableIntersect1(traversable, &rayhit, &args);
                 }
 
@@ -453,14 +500,14 @@ void SyclAggregate::IntersectClosest(int maxRays, const RayQueue *rayQueue,
                     return;
                 }
 
-                auto triangle = SYCLTriangleInteraction(gpuHitInfo, gpuHitInfoSize,
-                                                        rayhit, r.ray);
+                auto native =
+                    SYCLNativeInteraction(gpuHitInfo, gpuHitInfoSize, rayhit, r.ray);
                 // Opportunistic-group appends can hang after divergent alpha callbacks.
                 bool aggregatePushes =
                     !(feats & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS);
-                if (triangle) {
+                if (native) {
                     EnqueueWorkAfterIntersection(
-                        r, r.ray.medium, rayhit.ray.tfar, *triangle, mediumSampleQueue,
+                        r, r.ray.medium, rayhit.ray.tfar, *native, mediumSampleQueue,
                         nextRayQueue, hitAreaLightQueue, basicEvalMaterialQueue,
                         universalEvalMaterialQueue, aggregatePushes);
                     return;
@@ -531,7 +578,7 @@ void SyclAggregate::IntersectShadow(int maxRays, ShadowRayQueue *shadowRayQueue,
                                 rtcInitOccludedArguments(&args);
                                 args.feature_mask = (RTCFeatureFlags)feats;
                                 if (feats & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS)
-                                    args.filter = SYCLTriangleAlphaFilter;
+                                    args.filter = SYCLGeometryAlphaFilter;
                                 if (hasUserGeom)
                                     args.occluded = SYCLUserGeomOccludedCallback;
                                 rtcTraversableOccluded1(traversable, &rtcRay, &args);
@@ -613,7 +660,7 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                         rtcInitIntersectArguments(&iargs);
                         iargs.feature_mask = (RTCFeatureFlags)feats;
                         if (feats & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS)
-                            iargs.filter = SYCLTriangleAlphaFilter;
+                            iargs.filter = SYCLGeometryAlphaFilter;
                         iargs.context = &ctx.base;
                         iargs.intersect = SYCLUserGeomIntersectCallback;
                         rtcTraversableIntersect1(traversable, &rayhit, &iargs);
@@ -622,7 +669,7 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                         rtcInitIntersectArguments(&iargs);
                         iargs.feature_mask = (RTCFeatureFlags)feats;
                         if (feats & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS)
-                            iargs.filter = SYCLTriangleAlphaFilter;
+                            iargs.filter = SYCLGeometryAlphaFilter;
                         rtcTraversableIntersect1(traversable, &rayhit, &iargs);
                     }
 
@@ -631,9 +678,9 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                     Point3f pHit;
 
                     if (hit) {
-                        auto triangle = SYCLTriangleInteraction(gpuHitInfo, gpuHitInfoSize,
-                                                                rayhit, ray);
-                        if (!triangle) {
+                        auto native = SYCLNativeInteraction(gpuHitInfo, gpuHitInfoSize,
+                                                            rayhit, ray);
+                        if (!native) {
                             if (hasUserGeom && userHitValid &&
                                 SYCLIsUserHit(gpuHitInfo, gpuHitInfoSize, rayhit.hit)) {
                                 const ShapeIntersection &si = userHit;
@@ -648,9 +695,9 @@ void SyclAggregate::IntersectShadowTr(int maxRays, ShadowRayQueue *shadowRayQueu
                                 break;
                             }
                         } else {
-                            hitMaterial = triangle->material;
-                            pHit = triangle->p();
-                            nextRay = triangle->SpawnRayTo(pLight);
+                            hitMaterial = native->material;
+                            pHit = native->p();
+                            nextRay = native->SpawnRayTo(pLight);
                         }
                     }
 
@@ -804,7 +851,7 @@ void SyclAggregate::IntersectOneRandom(
                         rtcInitIntersectArguments(&args);
                         args.feature_mask = (RTCFeatureFlags)feats;
                         if (feats & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS)
-                            args.filter = SYCLTriangleAlphaFilter;
+                            args.filter = SYCLGeometryAlphaFilter;
                         args.context = &ctx.base;
                         args.intersect = SYCLUserGeomIntersectCallback;
                         rtcTraversableIntersect1(traversable, &rayhit, &args);
@@ -813,16 +860,16 @@ void SyclAggregate::IntersectOneRandom(
                         rtcInitIntersectArguments(&args);
                         args.feature_mask = (RTCFeatureFlags)feats;
                         if (feats & RTC_FEATURE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS)
-                            args.filter = SYCLTriangleAlphaFilter;
+                            args.filter = SYCLGeometryAlphaFilter;
                         rtcTraversableIntersect1(traversable, &rayhit, &args);
                     }
 
                     if (rayhit.hit.geomID == RTC_INVALID_GEOMETRY_ID)
                         break;
 
-                    auto triangle = SYCLTriangleInteraction(gpuHitInfo, gpuHitInfoSize,
-                                                            rayhit, r);
-                    if (!triangle) {
+                    auto native =
+                        SYCLNativeInteraction(gpuHitInfo, gpuHitInfoSize, rayhit, r);
+                    if (!native) {
                         if (hasUserGeom && userHitValid[index] &&
                             SYCLIsUserHit(gpuHitInfo, gpuHitInfoSize, rayhit.hit)) {
                             const ShapeIntersection &si = userHits[index];
@@ -837,9 +884,9 @@ void SyclAggregate::IntersectOneRandom(
                         break;
                     }
 
-                    base = *triangle;
-                    if (triangle->material == w.material)
-                        wrs.Add(SubsurfaceInteraction(*triangle), 1.f);
+                    base = *native;
+                    if (native->material == w.material)
+                        wrs.Add(SubsurfaceInteraction(*native), 1.f);
                 }
 
                 if (wrs.HasSample()) {

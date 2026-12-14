@@ -225,6 +225,46 @@ TEST(EmbreeCurves, GroupedHitsAndAlpha) {
     EXPECT_GT(rearHits, 0);
 }
 
+TEST(EmbreeCurves, ReconstructInteraction) {
+    Transform identity;
+    Normal3f normals[] = {{0, 0, 1}, {0, 0, 1}};
+    Point3f cp[] = {{0, -1, 3}, {0, -1.f / 3, 3}, {0, 1.f / 3, 3}, {0, 1, 3}};
+    for (Transform renderFromObject :
+         {identity, Translate(Vector3f(1, -2, .5f)) * Scale(1.3f, .7f, 1.1f),
+          Translate(Vector3f(1, -2, .5f)) * Scale(-1.3f, .7f, 1.1f)}) {
+        Transform objectFromRender = Inverse(renderFromObject);
+        for (CurveType type : {CurveType::Flat, CurveType::Cylinder, CurveType::Ribbon}) {
+            CurveCommon common(pstd::MakeConstSpan(cp), .4f, .4f, type,
+                               pstd::MakeConstSpan(normals), &renderFromObject,
+                               &objectFromRender, false);
+            Curve curve(&common, .25f, .75f);
+            for (Vector3f d :
+                 {Vector3f(0, 0, 1), Vector3f(.2f, .3f, 1), Vector3f(-.2f, .3f, -1)})
+                for (Float x : {-.1f, 0.f, .1f}) {
+                    Ray ray(renderFromObject(Point3f(x, .25f, 3) - 3 * d),
+                            renderFromObject(d));
+                    auto expected = curve.Intersect(ray, 5);
+                    ASSERT_TRUE(expected.has_value());
+                    Float segmentU = (expected->intr.uv.x - .25f) / .5f;
+                    SurfaceInteraction actual =
+                        curve.InteractionFromEmbree(ray, expected->tHit, segmentU);
+                    EXPECT_NEAR(actual.uv.x, expected->intr.uv.x, 1e-4f);
+                    EXPECT_NEAR(actual.uv.y, expected->intr.uv.y, 1e-4f);
+                    EXPECT_NEAR(Dot(actual.n, expected->intr.n), 1, 1e-4f);
+
+                    Point3f p;
+                    Normal3f n;
+                    Point2f uv;
+                    curve.AlphaGeometryFromEmbree(ray, expected->tHit, segmentU, &p, &n,
+                                                  &uv);
+                    EXPECT_LT(Distance(p, actual.p()), 1e-5f);
+                    EXPECT_NEAR(Dot(n, actual.n), 1, 1e-5f);
+                    EXPECT_EQ(uv, actual.uv);
+                }
+        }
+    }
+}
+
 TEST(EmbreeAlpha, GroupedTriangles) {
     Transform identity;
     TriangleMesh mesh(identity, false, {0, 1, 2, 3, 4, 5},

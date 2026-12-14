@@ -14,6 +14,7 @@
 #include <pbrt/util/mesh.h>
 #include <pbrt/util/pstd.h>
 #include <pbrt/util/sampling.h>
+#include <pbrt/util/splines.h>
 #include <pbrt/util/transform.h>
 #include <pbrt/util/vecmath.h>
 
@@ -1257,6 +1258,82 @@ class Curve {
     void GetEmbreeControlPoints(Point3f cpRender[4]) const;
     void GetEmbreeWidths(Float width[4]) const;
     void GetEmbreeNormals(Normal3f nRender[4]) const;
+
+    struct EmbreeGeometry {
+        Point3f p;
+        Vector3f rayDir, dpdu, dpdv;
+        Point2f uv;
+        Float width;
+        bool flipNormal;
+    };
+
+    PBRT_CPU_GPU
+    EmbreeGeometry GeometryFromEmbree(const Ray &renderRay, Float t,
+                                      Float segmentU) const {
+        // Embree's u is segment-relative; pbrt uses the original curve's u and v.
+        Float u = Lerp(Clamp(segmentU, 0.f, 1.f), uMin, uMax);
+        Point3f p = (*common->objectFromRender)(renderRay(t));
+        Vector3f rayDir = (*common->objectFromRender)(renderRay.d);
+        Vector3f dpdu;
+        Point3f center =
+            EvaluateCubicBezier(pstd::MakeConstSpan(common->cpObj), u, &dpdu);
+        Float width = Lerp(u, common->width[0], common->width[1]);
+        Normal3f nHit;
+        if (common->type == CurveType::Ribbon) {
+            if (common->normalAngle == 0)
+                nHit = common->n[0];
+            else
+                nHit = std::sin((1 - u) * common->normalAngle) *
+                           common->invSinNormalAngle * common->n[0] +
+                       std::sin(u * common->normalAngle) * common->invSinNormalAngle *
+                           common->n[1];
+            width *= AbsDot(nHit, rayDir) / Length(rayDir);
+        }
+        Vector3f across = Normalize(Cross(rayDir, dpdu));
+        Float v = .5f + Dot(p - center, across) / width;
+        Vector3f dpdv;
+        if (common->type == CurveType::Ribbon)
+            dpdv = Normalize(Cross(nHit, dpdu)) * width;
+        else {
+            dpdv = across * width;
+            if (common->type == CurveType::Cylinder) {
+                Float theta = Radians(-Lerp(v, -90.f, 90.f));
+                Vector3f axis = Normalize(dpdu);
+                dpdv = std::cos(theta) * dpdv + std::sin(theta) * Cross(axis, dpdv) +
+                       (1 - std::cos(theta)) * Dot(axis, dpdv) * axis;
+            }
+        }
+        return {p,
+                rayDir,
+                dpdu,
+                dpdv,
+                {u, v},
+                width,
+                common->reverseOrientation != common->transformSwapsHandedness};
+    }
+
+    PBRT_CPU_GPU
+    SurfaceInteraction InteractionFromEmbree(const Ray &renderRay, Float t,
+                                             Float segmentU) const {
+        EmbreeGeometry g = GeometryFromEmbree(renderRay, t, segmentU);
+        SurfaceInteraction intr(Point3fi(g.p, Vector3f(g.width, g.width, g.width)), g.uv,
+                                -g.rayDir, g.dpdu, g.dpdv, Normal3f(), Normal3f(),
+                                renderRay.time, g.flipNormal);
+        return (*common->renderFromObject)(intr);
+    }
+
+    PBRT_CPU_GPU
+    void AlphaGeometryFromEmbree(const Ray &renderRay, Float t, Float segmentU,
+                                 Point3f *p, Normal3f *n, Point2f *uv) const {
+        EmbreeGeometry g = GeometryFromEmbree(renderRay, t, segmentU);
+        *p = Point3f((*common->renderFromObject)(
+            Point3fi(g.p, Vector3f(g.width, g.width, g.width))));
+        Normal3f objectNormal = Normal3f(Normalize(Cross(g.dpdu, g.dpdv)));
+        if (g.flipNormal)
+            objectNormal *= -1;
+        *n = Normalize((*common->renderFromObject)(objectNormal));
+        *uv = g.uv;
+    }
 
     PBRT_CPU_GPU
     DirectionCone NormalBounds() const { return DirectionCone::EntireSphere(); }
