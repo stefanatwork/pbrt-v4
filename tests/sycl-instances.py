@@ -19,7 +19,7 @@ parser.add_argument("--case", action="append",
                              "curves", "curve-hair", "curve-alpha", "curve-bent",
                              "curve-alpha-medium", "curve-textured-alpha",
                              "curve-alpha-instance", "curve-alpha-overlap",
-                             "curve-near-ray"))
+                             "curve-near-ray", "curve-scaled"))
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 
@@ -269,6 +269,15 @@ Shape "curve" "string type" ["cylinder"] "float width0" [0.15] "float width1" [0
     "integer splitdepth" [2]
     "point3 P" [-0.5 -1 0  0.8 -0.5 0.2  -0.8 0.5 -0.2  0.5 1 0]
 ''' + floor
+curve_scaled = '''
+AttributeBegin
+Scale 7 7 7
+Material "hair" "float eumelanin" [1.3] "float beta_m" [0.3]
+Shape "curve" "string type" ["cylinder"] "float width" [0.1]
+    "integer splitdepth" [1]
+    "point3 P" [0 -0.15 0  0 -0.05 0  0 0.05 0  0 0.15 0]
+AttributeEnd
+''' + floor
 transparent_curve = '''
 AttributeBegin
 Translate 0 0 -0.5
@@ -329,6 +338,7 @@ for name, text, spp, threshold in (
     ("curves", curve_instances, 32, 0.01),
     ("curve-hair", curve_hair, 32, 0.01),
     ("curve-bent", curve_bent, 32, 0.05),
+    ("curve-scaled", curve_scaled, 32, 0.01),
     ("curve-alpha", curve_alpha, 32, 0.01),
     ("curve-alpha-medium", boundary + curve_alpha, 32, 0.02),
     ("curve-textured-alpha", curve_textured_alpha, 32, 0.005),

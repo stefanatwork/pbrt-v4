@@ -806,9 +806,20 @@ void Curve::GetEmbreeControlPoints(Point3f cpRender[4]) const {
 }
 
 void Curve::GetEmbreeWidths(Float width[4]) const {
+    Vector3f x = (*common->renderFromObject)(Vector3f(1, 0, 0));
+    Vector3f y = (*common->renderFromObject)(Vector3f(0, 1, 0));
+    Vector3f z = (*common->renderFromObject)(Vector3f(0, 0, 1));
+    Float sx = LengthSquared(x), sy = LengthSquared(y), sz = LengthSquared(z);
+    Float tolerance = 1e-4f * sx;
+    // A scalar radius represents uniform transforms; nonuniform transforms need
+    // object-space curve instances to preserve the ray-facing cross section.
+    bool uniform = sx > 0 && std::abs(sx - sy) <= tolerance &&
+                   std::abs(sx - sz) <= tolerance && std::abs(Dot(x, y)) <= tolerance &&
+                   std::abs(Dot(x, z)) <= tolerance && std::abs(Dot(y, z)) <= tolerance;
+    Float scale = uniform ? std::sqrt(sx) : 1;
     for (int i = 0; i < 4; ++i) {
         Float u = Lerp(Float(i) / 3.f, uMin, uMax);
-        width[i] = Lerp(u, common->width[0], common->width[1]);
+        width[i] = scale * Lerp(u, common->width[0], common->width[1]);
     }
 }
 

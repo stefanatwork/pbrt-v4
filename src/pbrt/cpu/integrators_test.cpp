@@ -265,6 +265,31 @@ TEST(EmbreeCurves, ReconstructInteraction) {
     }
 }
 
+TEST(EmbreeCurves, UniformlyScaledWidths) {
+    Point3f cp[] = {{0, -1, 3}, {0, -1.f / 3, 3}, {0, 1.f / 3, 3}, {0, 1, 3}};
+    Normal3f normals[] = {{0, 0, 1}, {0, 0, 1}};
+    for (Float scale : {.25f, 7.f, -7.f}) {
+        Transform renderFromObject = Translate(Vector3f(1, -2, .5f)) *
+                                     Rotate(23, Vector3f(0, 1, 0)) *
+                                     Scale(scale, scale, scale);
+        Transform objectFromRender = Inverse(renderFromObject);
+        CurveCommon common(pstd::MakeConstSpan(cp), .4f, .4f, CurveType::Flat,
+                           pstd::MakeConstSpan(normals), &renderFromObject,
+                           &objectFromRender, false);
+        Curve curve(&common, 0, 1);
+        SimplePrimitive primitive(&curve, nullptr);
+        BVHAggregate bvh({Primitive(&primitive)});
+        EmbreeAggregate embree({Primitive(&primitive)});
+        for (Float x : {.15f, .3f}) {
+            Ray ray(renderFromObject(Point3f(x, 0, 0)),
+                    renderFromObject(Vector3f(0, 0, 1)));
+            EXPECT_EQ(embree.Intersect(ray, 5).has_value(),
+                      bvh.Intersect(ray, 5).has_value());
+            EXPECT_EQ(embree.IntersectP(ray, 5), bvh.IntersectP(ray, 5));
+        }
+    }
+}
+
 TEST(EmbreeAlpha, GroupedTriangles) {
     Transform identity;
     TriangleMesh mesh(identity, false, {0, 1, 2, 3, 4, 5},
